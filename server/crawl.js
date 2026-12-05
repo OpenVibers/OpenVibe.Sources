@@ -58,8 +58,11 @@ function createCrawler({ db, config, items, robots, fetcher, spacer, record, now
             WHERE NOT EXISTS (SELECT 1 FROM crawl_frontier f WHERE f.source_key = @k AND f.url = t.u)
             LIMIT @room
             ON CONFLICT (source_key, url) DO NOTHING`),
-        // A sitemap that says a known page changed after we last fetched it makes the page due now.
-        touchLastmod: db.prepare(`UPDATE crawl_frontier f SET lastmod_at = t.lm, next_fetch_at = LEAST(COALESCE(f.next_fetch_at, @now), @now)
+        // A sitemap that says a known page changed after we last fetched it makes the page due now; a page that answered
+        // gone or refused us comes back for it at most weekly (12-05: Anker's sitemap moves every lastmod daily, and its
+        // 628 dead pages were asked again 4,281 times in a week despite the 30-day recheck).
+        touchLastmod: db.prepare(`UPDATE crawl_frontier f SET lastmod_at = t.lm, next_fetch_at = LEAST(COALESCE(f.next_fetch_at, @now),
+                CASE WHEN f.state IN ('gone', 'missing', 'denied') THEN GREATEST(@now, f.last_fetch_at + ${7 * DAY_MS}) ELSE @now END)
             FROM unnest(@urls::text[], @lms::bigint[]) AS t(u, lm)
             WHERE f.source_key = @k AND f.url = t.u AND t.lm IS NOT NULL AND f.last_fetch_at IS NOT NULL AND t.lm > f.last_fetch_at
             AND f.state NOT IN ('noindex', 'duplicate', 'excluded')`),

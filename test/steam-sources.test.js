@@ -66,4 +66,27 @@ t('$index is an array record\'s position, as a whole path, never on a map', () =
     assert.match(api.checkMapping(ep({ position: 'a.$index' })), /exactly "\$index"/);
 });
 
+
+// Valve retired store.steampowered.com/appreviews on 2026-10-22 (a 302 to the store front, a parse error on every run).
+// The review signals come from the Steam Web API's IUserReviewsService/GetAppReviews, which wraps them in `response`.
+t('the review sources read GetAppReviews: the signals of each review, never its text', () => {
+    const reviews = seeds.filter((s) => s.key.startsWith('steam-reviews-'));
+    assert.strictEqual(reviews.length, 19);
+    const body = JSON.stringify({ response: { query_summary: { num_reviews: 1 }, cursor: 'AoJ', total_matching: 1, reviews: [{
+        recommendationid: '243117757', author: { steamid: '76561197961739437', num_reviews: 3, playtime_at_review: 337 }, language: 'english',
+        review: 'fun', timestamp_created: 1796474457, timestamp_updated: 1796474457, voted_up: true, votes_up: 0, votes_funny: 0,
+        weighted_vote_score: 0.5, comment_count: 0, steam_purchase: true, received_for_free: false, written_during_early_access: false,
+    }] } });
+    for (const s of reviews) {
+        validateSource(s);
+        const ep = s.endpoints[0];
+        assert.match(ep.url, /^https:\/\/api\.steampowered\.com\/IUserReviewsService\/GetAppReviews\/v1\/\?appid=\d+&filter=1&/, s.key);
+        assert.ok(!/appreviews/.test(ep.url), `${s.key}: not the retired store endpoint`);
+        const out = api.parse(body, { url: ep.url, endpoint: ep });
+        assert.strictEqual(out.items.length, 1, s.key);
+        const it = out.items[0];
+        assert.ok(!JSON.stringify(it).includes('"fun"'), `${s.key}: the review text is never mapped`);
+    }
+});
+
 t.run();

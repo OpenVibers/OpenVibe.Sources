@@ -203,7 +203,13 @@ function createCrawler({ db, config, items, robots, fetcher, spacer, record, now
             await record.insertRun(run);
             if (['address_refused', 'port_refused'].includes(err.code)) return { out: { run, stop: true } };
             if (err.code === 'hop_refused') {
-                await save(r, { state: 'denied', last_fetch_at: t, next_fetch_at: t + source.crawl.recrawl_sec * 1000 });
+                // A redirect into a path robots.txt keeps us out of (or off the crawl's hosts) answers the same way every
+                // time: each refusal doubles the wait, from the robots TTL up to 30 days (12-05: Humble Bundle's 543
+                // redirecting pages were asked again daily, 3,784 refusals in a week). A changed sitemap lastmod or a
+                // new link to the page puts it back in the frontier as before.
+                const refused = Number(r.fails) + 1;
+                const wait = Math.min(30 * DAY_MS, Math.max(source.crawl.recrawl_sec * 1000, config.fetch.robotsTtlMs || 0) * 2 ** Math.min(refused - 1, 6));
+                await save(r, { state: 'denied', fails: refused, last_fetch_at: t, next_fetch_at: t + wait });
                 return { out: { run, requested: true, answered: true } };
             }
             if (err.code === 'too_large' || err.code === 'too_many_redirects' || err.code === 'bad_url') {

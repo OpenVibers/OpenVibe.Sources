@@ -2,8 +2,8 @@
 /**
  * JSON-LD (schema.org) embedded in HTML pages → items of kind product | offer | review | article.
  *
- * Types read: Product, Offer, AggregateOffer, Review, NewsArticle, BlogPosting (and Article and
- * its news subtypes). Values are copied as the page states them: prices stay the strings the page
+ * Types read: Product (and a ProductGroup's variants), Offer, AggregateOffer, Review, NewsArticle, BlogPosting (and
+ * Article and its news subtypes). Values are copied as the page states them: prices stay the strings the page
  * gave, ratings are the page's own numbers, availability is the schema.org term. Nothing is
  * computed, averaged or defaulted; a missing price is null. An offer's `list_price` is the price
  * of its ListPrice/StrikethroughPrice/MSRP/SRP `priceSpecification` entry, copied exactly as the
@@ -16,7 +16,7 @@
 const crypto = require('crypto');
 const { toText, toIsoDate, canonicalUrl, toId, asArray, ParseError } = require('./util');
 
-const PARSER_VERSION = 'jsonld@2';
+const PARSER_VERSION = 'jsonld@3';   // 3: a ProductGroup's variants (12-05)
 const ARTICLE_TYPES = new Set(['NewsArticle', 'BlogPosting', 'Article', 'ReportageNewsArticle', 'AnalysisNewsArticle', 'OpinionNewsArticle', 'BackgroundNewsArticle']);
 const KIND = { Product: 'product', Offer: 'offer', AggregateOffer: 'offer', Review: 'review' };
 
@@ -46,6 +46,23 @@ function flatten(value, out, depth = 0) {
     if (typeof value !== 'object') return;
     if (value['@graph']) flatten(value['@graph'], out, depth + 1);
     if (value['@type']) out.push(value);
+    // A ProductGroup's products are its variants (12-05: On's 2,000 pages are each a ProductGroup and read as nothing).
+    // A variant states what differs; the group's name, brand, description and url stand in for what it leaves out.
+    if (typesOf(value).includes('ProductGroup')) {
+        for (const v of asArray(value.hasVariant).slice(0, 100)) {
+            if (!v || typeof v !== 'object' || !typesOf(v).includes('Product')) continue;
+            const firstOffer = asArray(v.offers)[0];
+            out.push({
+                ...v,
+                name: v.name || value.name,
+                brand: v.brand || value.brand,
+                description: v.description || value.description,
+                url: v.url || (firstOffer && typeof firstOffer === 'object' && firstOffer.url) || value.url,
+                ...(v.aggregateRating || !value.aggregateRating ? {} : { aggregateRating: value.aggregateRating }),
+                product_group_id: value.productGroupID || null,
+            });
+        }
+    }
 }
 
 const str = (v, max = 200) => (v == null || typeof v === 'object' ? null : toText(String(v), max));
@@ -147,6 +164,7 @@ function toItem(node, pageUrl, summaryMax) {
             published_at: null, updated_at: null,
             fields: {
                 schema_type: k.type, sku, gtin, mpn: toId(node.mpn, 100), brand: nameOf(node.brand),
+                ...(node.product_group_id ? { product_group_id: toId(node.product_group_id, 100) } : {}),
                 image: imageOf(node.image, pageUrl),
                 offers: asArray(node.offers).map(o => offerFields(o, pageUrl)).filter(Boolean).slice(0, 20),
                 aggregate_rating: ratingFields(node.aggregateRating),

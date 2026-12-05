@@ -162,7 +162,7 @@ t('JSON-LD priceSpecification: list price from ListPrice/StrikethroughPrice/MSRP
     assert.strictEqual(i.price, '15.50');
     assert.strictEqual(i.currency, 'GBP', 'a price stated only in the specification brings its currency');
     assert.strictEqual(a.currency, 'USD');
-    assert.strictEqual(jsonld.PARSER_VERSION, 'jsonld@2');
+    assert.strictEqual(jsonld.PARSER_VERSION, 'jsonld@3');
 });
 
 t('JSON-LD NewsArticle, Review and BlogPosting; an invalid block is skipped, not fatal', () => {

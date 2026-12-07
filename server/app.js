@@ -36,7 +36,7 @@ const TEXT_INDEX = [
 ].join('\n');
 
 
-function createApp({ config, db, registry, items, ingest, scheduler, auth, outbox, now, log = console, limitsNow = null, merchant = null, merchantAuth = null, accountData = null, accountSend = null, settings = null }) {
+function createApp({ config, db, registry, items, ingest, scheduler, auth, outbox, now, log = console, terms = null, limitsNow = null, merchant = null, merchantAuth = null, accountData = null, accountSend = null, settings = null }) {
     const app = express();
     // GET /openapi.json (SEO-3): this service's public API as OpenAPI 3.1, generated from the contracts
     // (openvibe-contracts); the operations they mark internal-only are left out.
@@ -64,7 +64,7 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
     // GET /metrics answers direct loopback callers only (Track O).
     const metrics = instrument(app, { service: 'sources', release: release.release });
     app.use(require('openvibe-sdk/service').telemetryMiddleware);   // request telemetry: a no-op until server/index.js calls telemetry.init()
-    registerSourcesGauges(metrics.registry, { db, sources: registry, ingest, outbox, now });
+    registerSourcesGauges(metrics.registry, { db, sources: registry, ingest, outbox, now, terms });
     app.use(http.middleware());
     // The account export/deletion consumer (ADR-033), signed and loopback only. No body parser before it: the v2
     // signature covers the raw body.
@@ -114,7 +114,7 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
     // Per-actor limits (api/actor-limits.js), counted by the principal once a route's capability guard
     // passed. limitsNow: the limiter's clock (tests; default the wall clock, not the ingest clock).
     const limits = createActorLimits({ config, now: limitsNow || (() => Date.now()), registry: metrics.registry, log });
-    app.use(sourcesRouter({ db, registry, ingest, auth, limits }));
+    app.use(sourcesRouter({ db, registry, ingest, auth, limits, terms }));
     app.use(itemsRouter({ db, registry, items, auth, outbox, now, limits }));
     app.use(createCodeRouter({ db, registry, auth, limits, github: ingest.github }));
 

@@ -2,14 +2,17 @@
 /**
  * The repo's scheduled jobs, in one place: each is a small object with runOnce/start/stop, and this
  * helper arms them (the scheduler in server/scheduler.js is the ingestion worker, not a job). Today
- * there is one: item retention (server/jobs/retention.js). server/index.js starts it with the worker,
+ * there are two: item retention (server/jobs/retention.js) and the terms watch (server/terms.js, when it is given
+ * the fetcher). server/index.js starts them with the worker,
  * so tests and a worker-less process never run a prune behind a test's back.
  */
 const { createRetentionJob } = require('./retention');
+const { createTermsJob } = require('../terms');
 
-function createJobs({ db, now = () => Date.now(), log = console, retention: retentionOptions = {} } = {}) {
+function createJobs({ db, now = () => Date.now(), log = console, retention: retentionOptions = {}, terms: termsOptions = null } = {}) {
     const retention = createRetentionJob({ db, now, log, ...retentionOptions });
-    const all = { retention };
+    const terms = termsOptions ? createTermsJob({ db, now, log, ...termsOptions }) : null;
+    const all = { retention, ...(terms ? { terms } : {}) };
     const running = new Map();
     let started = false;
 
@@ -36,7 +39,7 @@ function createJobs({ db, now = () => Date.now(), log = console, retention: rete
         await Promise.allSettled([...running.values()]);
     }
 
-    return { retention, all, runOnce, start, stop, started: () => started, running: () => running.size };
+    return { retention, terms, all, runOnce, start, stop, started: () => started, running: () => running.size };
 }
 
 module.exports = { createJobs };

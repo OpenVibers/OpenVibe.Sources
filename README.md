@@ -70,6 +70,16 @@ A source cannot be enabled without a terms note (and a robots note if it is fetc
 existing is not permission to ingest (anti-goal 26). A source with items cannot be deleted —
 disable it — so provenance stays resolvable. Contract: [`sources.source@1`](docs/contracts-proposal/), released in openvibe-contracts v0.12.0.
 
+## The terms watch
+
+Services with a client of their own (Trade's prices, Tours' places) ask `openvibe-sdk/data-rights` what a source's terms allow before they
+show or pass on its data. Each entry there is somebody's reading on one day, so Sources reads every terms page again once a week
+(`server/terms.js`, table `data_terms`): its sentences about licences, sharing, showing, storing and credits, compared as a set, so a new
+menu is no change and a new rule is. A source needs attention when that set changed, when its page could not be read for a month, or when
+the reading is half a year old, until somebody reads the page and moves `checked` in the SDK's entry. `GET /api/v1/data-rights`
+(`sources.read`) lists every source with what is allowed and what was added and removed; `sources_terms_attention` on `/metrics` counts
+them, and Host's `OpenVibeDataTermsChanged` rings the owner's bell. Nothing is switched off here: the entry decides.
+
 ## Ingestion
 
 An in-process scheduler starts runs for enabled sources whose poll is due (at most

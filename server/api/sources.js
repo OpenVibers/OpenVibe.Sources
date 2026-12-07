@@ -33,7 +33,7 @@ function runView(r) {
     };
 }
 
-function sourcesRouter({ db, registry, ingest, auth, limits }) {
+function sourcesRouter({ db, registry, ingest, auth, limits, terms = null }) {
     const router = express.Router();
     // Each guard, then the principal's per-actor limit (api/actor-limits.js), before any work.
     const read = [auth.requireCap(CAPS.read), limits.reads('sources.read')];
@@ -83,6 +83,12 @@ function sourcesRouter({ db, registry, ingest, auth, limits }) {
             AND (@state::text IS NULL OR state = @state OR (@state = 'failed' AND state IN ('http_error','timeout','robots_denied','parse_error','rate_limited')))
             ORDER BY rid LIMIT @limit`).all({ after, source: req.query.source ? String(req.query.source) : null, state, limit });
         res.json({ runs: rows.map(runView), next_after: rows.length ? rows[rows.length - 1].rid : after });
+    });
+
+    // What we may do with each outside data source, and whose terms need reading again (server/terms.js).
+    router.get('/api/v1/data-rights', read, async (req, res) => {
+        const list = terms ? await terms.list() : [];
+        res.json({ sources: list, attention: list.filter((x) => x.attention.length).map((x) => x.id) });
     });
 
     router.get('/api/v1/health', read, async (req, res) => {

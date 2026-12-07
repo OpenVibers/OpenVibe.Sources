@@ -115,7 +115,7 @@ function createSourcesReadiness({ db, config, registry, ingest, scheduler, outbo
 }
 
 /** Sources gauges on the openvibe-shared/metrics registry. */
-function registerSourcesGauges(registry, { db, sources, ingest, outbox, now }) {
+function registerSourcesGauges(registry, { db, sources, ingest, outbox, now, terms = null }) {
     const read = readers(db, { startedAt: now() });
     const seconds = (ms) => (ms == null ? null : ms / 1000);
     registry.gauge({
@@ -136,6 +136,8 @@ function registerSourcesGauges(registry, { db, sources, ingest, outbox, now }) {
     // Left out until there is a fetch: a timestamp of 0 would read as "1970", not "never".
     registry.gauge({ name: 'sources_last_fetch_timestamp_seconds', help: 'When the last fetch run finished (any outcome), Unix seconds', collect: async () => seconds(await read.lastFetchAt()) });
     registry.gauge({ name: 'sources_last_success_timestamp_seconds', help: 'When a source was last fetched successfully, Unix seconds', collect: async () => seconds(await read.lastSuccessAt()) });
+    // Data sources whose terms changed, cannot be read, or were read half a year ago (server/terms.js): somebody reads them again.
+    if (terms) registry.gauge({ name: 'sources_terms_attention', help: 'Outside data sources whose terms need reading again', collect: () => terms.attention() });
     registry.gauge({ name: 'sources_outbox_pending', help: 'Events waiting in the outbox', collect: async () => (await outbox.status()).pending });
 }
 

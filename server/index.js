@@ -62,7 +62,7 @@ async function start({ config, db: givenDb = null, now = () => Date.now(), fetch
     });
     const ingest = createIngest({ db, config, registry, items, robots, fetcher, spacer, emitEvent, now, log, outbox });
     const scheduler = createScheduler({ db, ingest, config, now, log });
-    const jobs = createJobs({ db, now, log });
+    const jobs = createJobs({ db, now, log, terms: { fetcher, robots } });
     const keys = jwksClient(config.jwksUrl, { fetch: fetchImpl, log });
     const auth = createAuth({ config, log, jwks: keys });
     const merchant = createMerchant({ db, config, registry, fetcher, resolver: merchantResolver, now, log });
@@ -79,7 +79,7 @@ async function start({ config, db: givenDb = null, now = () => Date.now(), fetch
     } catch (err) {
         log.warn('[OpenVibe.Sources] owner settings unavailable, the data-source keys fall back to the environment:', err && err.message);
     }
-    const app = createApp({ config, db, registry, items, ingest, scheduler, auth, outbox, now, log, limitsNow, merchant, merchantAuth, accountData, accountSend, settings });
+    const app = createApp({ config, db, registry, items, ingest, scheduler, auth, outbox, now, log, limitsNow, merchant, merchantAuth, accountData, accountSend, terms: jobs.terms.watch, settings });
     // One JWKS client for the process (the SDK shares it with verifyUserToken): refresh in the background
     // on an unref'd timer, keeping the last good keys through a Network outage.
     keys.start();

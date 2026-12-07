@@ -54,6 +54,32 @@ own `telemetry_samples` table (openvibe-sdk 0.46 telemetry, `platform.telemetry-
 no-op-until-init `telemetryMiddleware`; `server/index.js` calls `telemetry.init()` at production
 start and flushes on stop.
 
+## Places (our own OpenStreetMap index)
+
+Fun, Food, Tours and the Tools maps ask "what is near here" in Overpass QL. The public Overpass servers are not made for
+that: overpass-api.de's policy excludes websites, and on 2026-12-07 it and both free servers that allow them were down at
+once. So Sources keeps its own copy of the places those sites ask for and answers in Overpass's form, in milliseconds:
+
+| | |
+|---|---|
+| `POST /internal/places/interpreter` | `data=<Overpass QL>` → `{ elements }`, nearest first. What it cannot answer in full is a 4xx, and the site asks its next server |
+| `GET /internal/places/status` | how many places, when built, which continents |
+
+Both answer direct loopback callers only and need no token. What is kept is in [server/places/tags.js](server/places/tags.js):
+a new kind is a line there and is in the next build. The question forms are in [server/places/ql.js](server/places/ql.js).
+
+The index is one read-only SQLite file, `/var/cache/openvibe-sources/places.sqlite` (`SOURCES_PLACES_FILE`; about 60 million
+places, 11 GB). It is a cache: never backed up, made again every month from Geofabrik's files, one continent at a time, by
+[openvibe-sources-places.timer](deploy/systemd/openvibe-sources-places.timer) at the lowest priority. A build that fails, or
+comes out more than a fifth smaller, changes nothing.
+
+- **Install once:** `sudo apt install osmium-tool`, copy both units to `/etc/systemd/system`, then
+  `sudo systemctl enable --now openvibe-sources-places.timer`.
+- **A build now:** `sudo systemctl start --no-block openvibe-sources-places`.
+- **Metrics:** `sources_places`, `sources_places_age_seconds`.
+
+The data is © OpenStreetMap contributors (ODbL): every page that shows a place says so.
+
 ## The registry
 
 A source records: `key`, `name`, `type` (`rss|atom|sitemap|jsonld|api|bulk|crawl|manual`), `category`

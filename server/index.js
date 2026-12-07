@@ -29,6 +29,7 @@ const { createAuth } = require('./auth');
 const { createMerchant } = require('./merchant');
 const { createMerchantAuth } = require('./merchant-auth');
 const { createApp } = require('./app');
+const { createPlaces } = require('./places/store');
 const settingsLib = require('./settings');
 const accountDataLib = require('./account-data');
 const { createNetworkSender, startSubscriptions } = require('openvibe-sdk/account-data');
@@ -79,7 +80,8 @@ async function start({ config, db: givenDb = null, now = () => Date.now(), fetch
     } catch (err) {
         log.warn('[OpenVibe.Sources] owner settings unavailable, the data-source keys fall back to the environment:', err && err.message);
     }
-    const app = createApp({ config, db, registry, items, ingest, scheduler, auth, outbox, now, log, limitsNow, merchant, merchantAuth, accountData, accountSend, terms: jobs.terms.watch, settings });
+    const places = createPlaces({ file: config.places.file, log, now });
+    const app = createApp({ places, config, db, registry, items, ingest, scheduler, auth, outbox, now, log, limitsNow, merchant, merchantAuth, accountData, accountSend, terms: jobs.terms.watch, settings });
     // One JWKS client for the process (the SDK shares it with verifyUserToken): refresh in the background
     // on an unref'd timer, keeping the last good keys through a Network outage.
     keys.start();
@@ -131,10 +133,11 @@ async function start({ config, db: givenDb = null, now = () => Date.now(), fetch
             server.closeAllConnections?.();
             await new Promise(resolve => server.close(() => resolve()));
         }
+        places.close();
         if (!givenDb) await db.close();
     }
 
-    return { config, db, settings, registry, items, guard, fetcher, robots, ingest, scheduler, jobs, outbox, keys, keyLoaded, auth, merchant, merchantAuth, app, server, close };
+    return { config, db, settings, registry, items, guard, fetcher, robots, ingest, scheduler, jobs, outbox, keys, keyLoaded, auth, merchant, merchantAuth, places, app, server, close };
 }
 
 if (require.main === module) {

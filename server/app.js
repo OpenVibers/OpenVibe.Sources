@@ -10,6 +10,7 @@ const { createSourcesReadiness, registerSourcesGauges } = require('./observabili
 const { sourcesRouter } = require('./api/sources');
 const { itemsRouter } = require('./api/items');
 const { createCodeRouter } = require('./api/code');
+const { placesRouter } = require('./api/places');
 const { merchantRouter } = require('./api/merchant');
 const { merchantPages } = require('./merchant-pages');
 const { createActorLimits } = require('./api/actor-limits');
@@ -36,7 +37,7 @@ const TEXT_INDEX = [
 ].join('\n');
 
 
-function createApp({ config, db, registry, items, ingest, scheduler, auth, outbox, now, log = console, terms = null, limitsNow = null, merchant = null, merchantAuth = null, accountData = null, accountSend = null, settings = null }) {
+function createApp({ config, db, registry, items, ingest, scheduler, auth, outbox, now, log = console, terms = null, places = null, limitsNow = null, merchant = null, merchantAuth = null, accountData = null, accountSend = null, settings = null }) {
     const app = express();
     // GET /openapi.json (SEO-3): this service's public API as OpenAPI 3.1, generated from the contracts
     // (openvibe-contracts); the operations they mark internal-only are left out.
@@ -64,7 +65,7 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
     // GET /metrics answers direct loopback callers only (Track O).
     const metrics = instrument(app, { service: 'sources', release: release.release });
     app.use(require('openvibe-sdk/service').telemetryMiddleware);   // request telemetry: a no-op until server/index.js calls telemetry.init()
-    registerSourcesGauges(metrics.registry, { db, sources: registry, ingest, outbox, now, terms });
+    registerSourcesGauges(metrics.registry, { db, sources: registry, ingest, outbox, now, terms, places });
     app.use(http.middleware());
     // The account export/deletion consumer (ADR-033), signed and loopback only. No body parser before it: the v2
     // signature covers the raw body.
@@ -76,6 +77,7 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
         res.setHeader('Cache-Control', 'no-store');
         next();
     });
+    if (places) app.use(placesRouter({ places }));
     app.use('/api', express.json({ limit: '256kb', type: ['application/json', 'application/*+json'] }));
 
     // ── D11 owner settings (openvibe-shared/config): Network's admin proxy, acting for the owner, reads and

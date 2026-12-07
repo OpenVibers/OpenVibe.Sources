@@ -152,6 +152,7 @@ t('ratchet: every file that makes an outbound request itself is reviewed', () =>
     const REVIEWED = {
         'server/net/fetcher.js': 'every source fetch; the guard (checkUrl up front, lookup at connect, on every redirect hop)',
         'server/merchant-auth.js': 'OAuth code exchange only, to the operator-configured Network URLs (never a merchant-supplied URL)',
+        'server/places/build.js': 'the monthly map build, a command of its own (scripts/places-build.js), never in a request: download.geofabrik.de and the names in REGIONS only',
         'server/settings.js': 'the owner-settings test hook: one fixed GitHub URL (api.github.com/rate_limit), never a caller-supplied URL; the token only goes to GitHub',
     };
     const root = path.join(__dirname, '..');

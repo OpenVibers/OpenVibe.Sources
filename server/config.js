@@ -132,6 +132,8 @@ function load(env = process.env) {
             maxPerFetch: int(env.SOURCES_MAX_ITEMS_PER_FETCH, 12000),
             summaryMax: 1000,
         },
+        // Our own copy of the places in OpenStreetMap (server/places/): one read-only file that scripts/places-build.js makes every month.
+        places: { file: env.SOURCES_PLACES_FILE || (isProduction ? '/var/cache/openvibe-sources/places.sqlite' : '') },
         secrets: env,
     };
 }

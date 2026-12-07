@@ -1,0 +1,10 @@
+[Unit]
+Description=OpenVibe.Sources — a new places index every month
+
+[Timer]
+OnCalendar=*-*-05 08:30:00 UTC
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

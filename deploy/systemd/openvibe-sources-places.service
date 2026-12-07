@@ -18,12 +18,13 @@ Environment=SOURCES_PLACES_FILE=/var/cache/openvibe-sources/places.sqlite
 Environment=SQLITE_TMPDIR=/var/cache/openvibe-sources
 ExecStart=/usr/bin/env node scripts/places-build.js
 # It may take all night and must not be felt: the last in every queue, three of the host's cores, and the first to go when memory is short.
+# osmium keeps every node of a continent in memory: North America took 11 GB and crawled under a 10 GB limit (2026-12-07); the host has 125.
 Nice=19
 IOSchedulingClass=idle
 CPUQuota=300%
 CPUWeight=10
-MemoryHigh=10G
-MemoryMax=14G
+MemoryHigh=26G
+MemoryMax=32G
 OOMScoreAdjust=1000
 TimeoutStartSec=20h
 NoNewPrivileges=true

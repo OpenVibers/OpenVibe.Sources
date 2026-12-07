@@ -113,7 +113,10 @@ async function importFile(pbf, writer, { work, osmium = 'osmium', onFiltered = n
     if (onFiltered) onFiltered();
     fs.writeFileSync(config, JSON.stringify({ attributes: {}, linear_tags: true, area_tags: true, exclude_tags: [], include_tags: [] }));
     const before = writer.count;
-    const p = spawn(osmium, ['export', '--no-progress', '-c', config, '-f', 'geojsonseq', '-x', 'print_record_separator=false', '--add-unique-id=type_id', '-o', '-', small], { stdio: ['ignore', 'pipe', 'pipe'] });
+    // The nodes' places on disk, not in memory: in memory, North America's export grew past 28 GB (2026-12-07). The file is about 16 bytes a node of
+    // the filtered map, and goes with the work folder.
+    const index = `sparse_file_array,${path.join(work, 'nodes.idx')}`;
+    const p = spawn(osmium, ['export', '--no-progress', '-i', index, '-c', config, '-f', 'geojsonseq', '-x', 'print_record_separator=false', '--add-unique-id=type_id', '-o', '-', small], { stdio: ['ignore', 'pipe', 'pipe'] });
     let said = '';
     p.stderr.on('data', (d) => { said = (said + d).slice(-2000); });
     const closed = once(p, 'close');
@@ -121,6 +124,7 @@ async function importFile(pbf, writer, { work, osmium = 'osmium', onFiltered = n
     const [code] = await closed;
     if (code) throw new Error(`osmium export ended with ${code}: ${said.trim().split('\n').slice(-2).join(' ')}`);
     fs.rmSync(small, { force: true });
+    fs.rmSync(path.join(work, 'nodes.idx'), { force: true });
     return writer.count - before;
 }
 

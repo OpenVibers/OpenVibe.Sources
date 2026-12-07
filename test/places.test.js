@@ -43,6 +43,7 @@ function fakeOsmium(name = 'osmium') {
     fs.writeFileSync(bin, `#!${process.execPath}
 const fs = require('fs'), a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(path.join(dir, 'calls'))}, JSON.stringify(a) + '\\n');
+if (a[0] === 'export' && !/^sparse_file_array,.+nodes\\.idx$/.test(a[a.indexOf('-i') + 1] || '')) { console.error('the node index must be on disk'); process.exit(3); }
 if (a[0] === 'tags-filter') fs.copyFileSync(a[a.indexOf('-o') + 2], a[a.indexOf('-o') + 1]);
 else if (fs.readFileSync(a[a.length - 1], 'utf8') === 'broken') { console.error('PBF error: truncated'); process.exit(1); }
 else process.stdout.write(fs.readFileSync(a[a.length - 1]));

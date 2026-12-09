@@ -54,7 +54,7 @@ ${frame.footer({ service: 'sources', variant: 'compact', structuredData: false }
 <script src="/shared/kit-web.js" defer></script>
 <script src="${esc(serve.url('navbar.js'))}" defer></script>
 <script src="${esc(serve.url('footer.js'))}" defer></script>
-<script src="/frame.js" defer></script>
+<script src="/merchant/frame.js" defer></script>
 ${arrival ? '<script src="/merchant/arrival.js" defer></script>' : ''}
 </body>
 </html>`;

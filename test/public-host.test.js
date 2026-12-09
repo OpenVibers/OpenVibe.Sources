@@ -25,13 +25,13 @@ t('browsers get a short honest HTML page in the network\'s kit: internal service
     assert.strictEqual(r.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.strictEqual(r.headers.get('cache-control'), 'no-store');
     assert.match(r.headers.get('content-security-policy'), /default-src 'none'/);
-    // The kit's theme loader, kit-web and the bar and footer (/frame.js) from this host, and Cloudflare Web Analytics
+    // The kit's theme loader, kit-web and the bar and footer (/merchant/frame.js) from this host, and Cloudflare Web Analytics
     // (injected at the edge); no inline script but the bar's speculation rules.
     const policy = r.headers.get('content-security-policy');
     assert.match(policy, /script-src 'self' 'inline-speculation-rules' https:\/\/static\.cloudflareinsights\.com;/, 'this host\'s scripts and Cloudflare\'s beacon');
     assert.match(policy, /connect-src 'self' https:\/\/openvibe\.network [^;]*https:\/\/openvibe\.chat https:\/\/cloudflareinsights\.com;/, 'the theme fetch and the bar\'s reads from the network, and Cloudflare\'s report path');
     assert.match(r.text, /<link rel="icon"[^>]*data-ov-icon="sources"/, 'the network\'s icon for Sources (no /favicon.ico 404)');
-    for (const m of r.text.matchAll(/<script\b([^>]*)>/gi)) assert.match(m[1], /src="\/(?:shared\/|merchant\/arrival\.js|frame\.js)/, 'every script is served by this host');
+    for (const m of r.text.matchAll(/<script\b([^>]*)>/gi)) assert.match(m[1], /src="\/(?:shared\/|merchant\/arrival\.js|merchant\/frame\.js)/, 'every script is served by this host');
     assert.match(r.headers.get('content-security-policy'), /frame-src https:\/\/openvibe\.network;/);
     assert.match(r.text, /src="\/merchant\/arrival\.js"/);
     assert.strictEqual((await request(svc.base, 'GET', '/merchant/arrival.js')).status, 200);

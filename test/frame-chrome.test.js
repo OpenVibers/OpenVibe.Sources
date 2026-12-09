@@ -1,6 +1,6 @@
 'use strict';
 // Sources' pages carry the network's bar and footer (Codex's smoke of 12-09: the masthead had no navigation and the
-// page ended with no footer), started from /frame.js under a CSP that still has no inline script, with nothing refused.
+// page ended with no footer), started from /merchant/frame.js under a CSP that still has no inline script, with nothing refused.
 // In a real headless Chrome at 390 and 1280, the home and the merchant page:
 //   - the shared bar is drawn (.openvibe-navbar with its links), the footer is drawn (#ov-footer);
 //   - no console error and no CSP refusal;

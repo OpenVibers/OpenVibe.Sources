@@ -4,6 +4,8 @@
  * the network's classes and the main session styles the pieces it adds. No client-side state: every action is a form.
  */
 const kit = require('openvibe-shared/kit');
+const frame = require('openvibe-shared/frame');
+const serve = require('openvibe-shared/serve');
 
 const esc = kit.esc;
 
@@ -41,13 +43,18 @@ ${description ? `<meta name="description" content="${esc(description)}">` : ''}
 <script src="/shared/theme-loader.js"></script>
 <link rel="stylesheet" href="/shared/kit.css">
 <link rel="stylesheet" href="/shared/kit-data.css">
-<style>html{background:var(--ovk-bg);color:var(--ovk-text)}body{margin:0}:root{--ovk-top:0px}</style>
+<style>html{background:var(--ovk-bg);color:var(--ovk-text)}body{margin:0}#navbar-mount{min-height:52px}</style>
 </head>
 <body>
+${frame.serverNav({ name: 'OpenVibe.Sources', service: 'sources' })}
 <main class="ovk-page">
 ${body}
 </main>
+${frame.footer({ service: 'sources', variant: 'compact', structuredData: false })}
 <script src="/shared/kit-web.js" defer></script>
+<script src="${esc(serve.url('navbar.js'))}" defer></script>
+<script src="${esc(serve.url('footer.js'))}" defer></script>
+<script src="/frame.js" defer></script>
 ${arrival ? '<script src="/merchant/arrival.js" defer></script>' : ''}
 </body>
 </html>`;

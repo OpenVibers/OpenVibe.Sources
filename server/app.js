@@ -137,14 +137,34 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
     }
 
     // Merchant opt-in (plan §4.4 channel 1): the JSON read/write API, and the signed-in pages that are its front door.
+    // The pages' policy (the home and the merchant pages): this host's scripts only (the bar and footer start from
+    // /frame.js), Cloudflare's beacon, people's pictures over https in the bar, and the network's origins the bar and
+    // footer read (openvibe-shared/csp: Network, Events, Media; Chat for the Messages count).
+    const pageNetwork = (() => { try { return new URL(config.networkUrl).origin; } catch { return 'https://openvibe.network'; } })();
+    const pageCsp = ({ form = false } = {}) => [
+        "default-src 'none'",
+        "style-src 'self' 'unsafe-inline'",
+        // 'inline-speculation-rules': the bar's same-site prefetch hints, and no other inline script.
+        "script-src 'self' 'inline-speculation-rules' https://static.cloudflareinsights.com",
+        "img-src 'self' data: https:",
+        "font-src 'self' data:",
+        `connect-src ${require('openvibe-shared/csp').connectSources({ sites: [pageNetwork, 'https://openvibe.chat', 'https://cloudflareinsights.com'] })}`,
+        `frame-src ${pageNetwork}`,
+        form ? "form-action 'self'" : null,
+        "base-uri 'none'",
+        "frame-ancestors 'none'",
+    ].filter(Boolean).join('; ');
     // /shared carries this release's own kit.css/kit-web.js/theme-loader.js, so the pages do not depend on another host.
     app.use('/shared', require('openvibe-shared/serve').handler());
+    // The pages' bar and footer start from this host's own file (no inline script: script-src stays 'self').
+    app.get('/frame.js', (_req, res) => res.type('application/javascript').set('Cache-Control', 'public, max-age=300')
+        .sendFile(path.join(__dirname, '..', 'public', 'frame.js')));
     if (merchant && merchantAuth) {
         app.use(merchantRouter({ db, merchant, registry, ingest, auth, merchantAuth, limits }));
         const networkOrigin = (() => { try { return new URL(config.networkUrl).origin; } catch { return 'https://openvibe.network'; } })();
         app.use('/merchant', (req, res, next) => {
             res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-            res.setHeader('Content-Security-Policy', `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: https:; connect-src 'self' ${networkOrigin}; frame-src ${networkOrigin}; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`);
+            res.setHeader('Content-Security-Policy', pageCsp({ form: true }));
             next();
         }, express.urlencoded({ extended: false, limit: '32kb' }), merchantAuth.page, merchantPages({
             db, merchant, registry, ingest, merchantAuth, limits, log,
@@ -160,7 +180,7 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
         if (/\btext\/html\b/.test(String(req.get('accept') || ''))) {
             // The arrival script checks this host's merchant session and Network's silent SSO frame.
             // The page is the kit's (views/home.js): the theme loader and kit-web from this host's /shared.
-            res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' https://static.cloudflareinsights.com; img-src 'self' data:; connect-src 'self' https://openvibe.network https://cloudflareinsights.com; frame-src https://openvibe.network; base-uri 'none'; frame-ancestors 'none'");
+            res.setHeader('Content-Security-Policy', pageCsp());
             return res.type('html').send(homePage());
         }
         return res.type('text/plain').send(TEXT_INDEX);

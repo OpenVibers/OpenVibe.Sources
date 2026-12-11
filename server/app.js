@@ -149,7 +149,7 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
         "img-src 'self' data: https:",
         "font-src 'self' data:",
         `connect-src ${require('openvibe-shared/csp').connectSources({ sites: [pageNetwork, 'https://openvibe.chat', 'https://cloudflareinsights.com'] })}`,
-        `frame-src ${pageNetwork}`,
+        `frame-src ${pageNetwork} https://openvibe.chat`,
         form ? "form-action 'self'" : null,
         "base-uri 'none'",
         "frame-ancestors 'none'",

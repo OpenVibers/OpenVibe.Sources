@@ -32,7 +32,7 @@ t('browsers get a short honest HTML page in the network\'s kit: internal service
     assert.match(policy, /connect-src 'self' https:\/\/openvibe\.network [^;]*https:\/\/openvibe\.chat https:\/\/cloudflareinsights\.com;/, 'the theme fetch and the bar\'s reads from the network, and Cloudflare\'s report path');
     assert.match(r.text, /<link rel="icon"[^>]*data-ov-icon="sources"/, 'the network\'s icon for Sources (no /favicon.ico 404)');
     for (const m of r.text.matchAll(/<script\b([^>]*)>/gi)) assert.match(m[1], /src="\/(?:shared\/|merchant\/arrival\.js|merchant\/frame\.js)/, 'every script is served by this host');
-    assert.match(r.headers.get('content-security-policy'), /frame-src https:\/\/openvibe\.network;/);
+    assert.match(r.headers.get('content-security-policy'), /frame-src https:\/\/openvibe\.network https:\/\/openvibe\.chat;/);
     assert.match(r.text, /src="\/merchant\/arrival\.js"/);
     assert.strictEqual((await request(svc.base, 'GET', '/merchant/arrival.js')).status, 200);
     assert.match(r.text, /<link rel="stylesheet" href="\/shared\/kit\.css">/, 'the network\'s kit');

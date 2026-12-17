@@ -119,7 +119,7 @@ ${kit.button({ label: 'Add domain', icon: 'plus' })}
 
     const body = `${kit.head({
         title: 'List your store on OpenVibe',
-        sub: `Signed in as ${merchant.name || merchant.subject}.`,
+        sub: `Signed in as ${merchant.display_name || merchant.name || merchant.subject}.`,
         actions: [kit.button({ href: '/merchant/logout', label: 'Sign out', kind: 'quiet', icon: 'leave', small: true })],
     })}
 ${notice('ok', noticeText)}

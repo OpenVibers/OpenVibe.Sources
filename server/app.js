@@ -126,7 +126,7 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
         app.get('/auth/me', async (req, res, next) => {
             try {
                 const person = await merchantAuth.resolvePage(req);
-                return res.set('Cache-Control', 'no-store').json({ user: person ? { id: person.subject, username: person.name } : null });
+                return res.set('Cache-Control', 'no-store').json({ user: person ? { id: person.subject, username: person.name, display_name: person.display_name } : null });
             } catch (err) { return next(err); }
         });
         app.get('/auth/health', async (_req, res) => {

@@ -103,7 +103,7 @@ function createMerchantAuth({ config, auth, log = console, fetchImpl = globalThi
         if (payload && (payload.actor_type || PRINCIPAL_SUB.test(String(payload.sub || '')))) return null;
         const u = await auth.verifyUser(token);
         if (!u) return null;
-        return { subject: u.subject, name: u.name, kind: 'user', claims: u.claims };
+        return { subject: u.subject, name: u.name, display_name: u.claims.display_name || u.name, kind: 'user', claims: u.claims };
     }
 
     /** Attach req.merchant when the page cookie is a live person session; anonymous stays anonymous. */

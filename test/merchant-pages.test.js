@@ -8,7 +8,7 @@ const t = suite('merchant-pages');
 let svc;
 const ALICE = ids.newId('user');
 const BOB = ids.newId('user');
-const ALICE_TOKEN = userToken(ALICE, { username: 'alice' });
+const ALICE_TOKEN = userToken(ALICE, { username: 'alice', extra: { display_name: 'Alice' } });
 const BOB_TOKEN = userToken(BOB, { username: 'bob' });
 let claimId;
 let sourceKey;
@@ -58,12 +58,13 @@ t('silent arrival uses prompt none and accepts only the site home or merchant pa
     const me = await page('GET', '/auth/me', ALICE_TOKEN);
     assert.strictEqual(me.status, 200);
     assert.strictEqual(JSON.parse(me.text).user.username, 'alice');
+    assert.strictEqual(JSON.parse(me.text).user.display_name, 'Alice');
 });
 
 t('a signed-in merchant adds a domain and sees the DNS instructions', async () => {
     const list = await page('GET', '/merchant', ALICE_TOKEN);
     assert.strictEqual(list.status, 200);
-    assert.match(list.text, /Signed in as alice/);
+    assert.match(list.text, /Signed in as Alice/);
     assert.match(list.text, /Add a store/);
     const csrf = csrfOf(list.text);
     const created = await page('POST', '/merchant/sources', ALICE_TOKEN, {

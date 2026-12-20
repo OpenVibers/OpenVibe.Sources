@@ -173,6 +173,24 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
         }));
     }
 
+    // The agent layer (openvibe-shared/agent-layer, plan-agent-web item 03): /.well-known/agent.json and the
+    // Markdown twin of the one public page (the home below). Only the manifest and a twin request reach it —
+    // the layer renders the home signed out; the merchant pages stay signed-in and are never twinned.
+    {
+        const agentRouter = express.Router();
+        require('openvibe-shared/agent-layer').mount(agentRouter, {
+            descriptor: require('./agent-descriptor'),
+            render: (path) => (path === '/' ? { html: homePage() } : null),
+        });
+        app.use((req, res, next) => {
+            if (['/.well-known/agent.json', '/.well-known/mcp.json', '/.well-known/mcp', '/.well-known/api-catalog'].includes(req.path)) return agentRouter(req, res, next);
+            const p = String(req.path || '');
+            if (p.endsWith('.md') || (req.query && req.query.format === 'markdown')
+                || req.accepts(['html', 'text/markdown']) === 'text/markdown') return agentRouter(req, res, next);
+            return next();
+        });
+    }
+
     // The public host (sources.openvibe.network) shows the internal-service page, the merchant opt-in pages and
     // health/readiness/release.json: the JSON API stays loopback-only. Browsers get a short honest HTML page, other
     // clients the text route index. Never cached, never indexed.

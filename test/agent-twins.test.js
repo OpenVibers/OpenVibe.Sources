@@ -17,6 +17,24 @@ t('the manifest names only what this host really serves', async () => {
     assert.strictEqual(r.body.name, 'OpenVibe.Sources');
     assert.strictEqual(r.body.home, 'https://sources.openvibe.network');
     assert.strictEqual(r.body.openapi, 'https://sources.openvibe.network/openapi.json');
+    assert.strictEqual(r.headers.get('cache-control'), 'no-store', 'the manifest obeys the host no-store policy');
+    // Every URL the manifest advertises answers (the llms/sitemap files are served, not invented).
+    assert.strictEqual(r.body.llms, 'https://sources.openvibe.network/llms.txt');
+    assert.strictEqual(r.body.llmsFull, 'https://sources.openvibe.network/llms-full.txt');
+    assert.strictEqual(r.body.sitemap, 'https://sources.openvibe.network/sitemap.xml');
+    const llms = await get('/llms.txt');
+    assert.strictEqual(llms.status, 200, llms.text.slice(0, 200));
+    assert.ok(llms.text.includes('# OpenVibe.Sources') && llms.text.includes('https://sources.openvibe.network/index.md'), llms.text);
+    const twin = await get('/index.md');
+    const full = await get('/llms-full.txt');
+    assert.strictEqual(full.status, 200);
+    assert.strictEqual(full.text, twin.text, 'llms-full.txt is the twin\u2019s own bytes');
+    const sitemap = await get('/sitemap.xml');
+    assert.strictEqual(sitemap.status, 200);
+    assert.ok(sitemap.text.includes('<loc>https://sources.openvibe.network/</loc>'), sitemap.text);
+    const openapi = await get('/openapi.json');
+    assert.strictEqual(openapi.status, 200, openapi.text.slice(0, 200));
+    assert.match(openapi.text, /"openapi"/);
 });
 
 t('the home twin carries the HTML page\'s facts', async () => {
@@ -28,6 +46,14 @@ t('the home twin carries the HTML page\'s facts', async () => {
     const html = await get('/', { headers: { Accept: 'text/html' } });
     assert.strictEqual(html.status, 200);
     assert.ok(html.text.includes('Where the network'));
+    assert.match(html.text, /<link rel="alternate" type="text\/markdown" href="\/index\.md">/, 'the HTML page carries its Markdown alternate');
+    assert.match(html.text, /<link rel="describedby" href="https:\/\/sources\.openvibe\.network\/llms\.txt">/, 'and the describedby its llms index (which now answers)');
+    assert.ok(html.headers.get('content-security-policy'), 'the home HTML keeps this host\u2019s CSP');
+    assert.strictEqual(html.headers.get('cache-control'), 'no-store', 'Accept-negotiated answers obey no-store too');
+    assert.strictEqual(twin.headers.get('cache-control'), 'no-store', 'named twins obey no-store');
+    const queried = await get('/?format=markdown');
+    assert.match(queried.headers.get('content-type'), /^text\/markdown/);
+    assert.strictEqual(queried.headers.get('cache-control'), 'no-store', 'query-negotiated answers obey no-store');
 });
 
 t('an unknown twin is 404 and the merchant pages are never twinned', async () => {

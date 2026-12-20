@@ -56,7 +56,11 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
             }
             if (Object.keys(kept).some((k) => METHODS.has(k))) paths[p] = kept;
         }
-        res.set('Cache-Control', 'public, max-age=3600').set('Access-Control-Allow-Origin', '*').json({ ...doc, paths });
+        // The document is public; the API it describes is not reachable from the public host (the
+        // proxy redirects /api/v1 to loopback and denies it). Say so in the document itself: the
+        // server to call is the loopback one, named in the description for whoever operates locally.
+        const info = { ...(doc.info || {}), description: [doc.info && doc.info.description, 'The API itself is loopback-only: it answers at http://127.0.0.1:4720 on the service host, not from the public web. This document is public; the operations are not reachable from sources.openvibe.network.'].filter(Boolean).join('\n\n') };
+        res.set('Cache-Control', 'public, max-age=3600').set('Access-Control-Allow-Origin', '*').json({ ...doc, info, servers: [{ url: 'http://127.0.0.1:4720', description: 'loopback only — not reachable from the public host' }], paths });
     });
     app.disable('x-powered-by');
     app.set('trust proxy', 'loopback');
@@ -171,6 +175,61 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
         }, express.urlencoded({ extended: false, limit: '32kb' }), merchantAuth.page, merchantPages({
             db, merchant, registry, ingest, merchantAuth, limits, log,
         }));
+    }
+
+    // The agent layer (openvibe-shared/agent-layer, plan-agent-web item 03): /.well-known/agent.json and the
+    // Markdown twin of the one public page (the home below). Only the manifest and a twin request reach it —
+    // the layer renders the home signed out; the merchant pages stay signed-in and are never twinned.
+    {
+        const agentRouter = express.Router();
+        require('openvibe-shared/agent-layer').mount(agentRouter, {
+            descriptor: require('./agent-descriptor'),
+            render: (path) => (path === '/' ? { html: homePage() } : null),
+        });
+        app.use((req, res, next) => {
+            // llms-full.txt is the home twin's full text under its advertised name: same bytes.
+            if (req.path === '/llms-full.txt') req.url = '/index.md';
+            const p = String(req.path || '');
+            // The home HTML also travels through the layer (the same signed-out render) so it carries
+            // the Markdown alternate tag; this host's CSP/robots are set first and stay in force.
+            const homeHtml = p === '/' && /\btext\/html\b/.test(String(req.get('accept') || ''));
+            if (homeHtml) {
+                res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+                res.setHeader('Content-Security-Policy', pageCsp());
+            }
+            if (['/.well-known/agent.json', '/.well-known/mcp.json', '/.well-known/mcp', '/.well-known/api-catalog'].includes(p)
+                || p.endsWith('.md') || (req.query && req.query.format === 'markdown')
+                || req.accepts(['html', 'text/markdown']) === 'text/markdown' || homeHtml) {
+                // This host's policy is no-store above; the layer's public/private caching for
+                // twins and cards must never override it, by named path, query or Accept alike.
+                const setHeader = res.setHeader.bind(res);
+                res.setHeader = (name, value) => setHeader(name, /^cache-control$/i.test(name) ? 'no-store' : value);
+                return agentRouter(req, res, next);
+            }
+            return next();
+        });
+        // The other files the manifest advertises, served honestly: the llms index (this host's one
+        // page and its twin) and a one-URL sitemap (the home is the only public page there is).
+        app.get('/llms.txt', (_req, res) => {
+            res.type('text/plain; charset=utf-8').send(`# OpenVibe.Sources
+
+> The source registry and ingestion workers for the network's publication products: every item carries its source, canonical URL, retrieval time, content hash and terms. An internal service — its public doors are the merchant opt-in and the health endpoints.
+
+This host serves one public page. Its full text is the Markdown twin; the API is documented in OpenAPI and otherwise loopback-only.
+
+## Pages
+
+- [OpenVibe.Sources](https://sources.openvibe.network/): the service's one public page
+- [Markdown twin](https://sources.openvibe.network/index.md): the same page as Markdown
+
+## API
+
+- [OpenAPI](https://sources.openvibe.network/openapi.json): the service's public API document (capabilities are service-token gated; /api/v1 itself is not public)
+`);
+        });
+        app.get('/sitemap.xml', (_req, res) => {
+            res.type('xml').send('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://sources.openvibe.network/</loc></url></urlset>\n');
+        });
     }
 
     // The public host (sources.openvibe.network) shows the internal-service page, the merchant opt-in pages and

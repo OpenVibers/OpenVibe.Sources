@@ -56,7 +56,11 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
             }
             if (Object.keys(kept).some((k) => METHODS.has(k))) paths[p] = kept;
         }
-        res.set('Cache-Control', 'public, max-age=3600').set('Access-Control-Allow-Origin', '*').json({ ...doc, paths });
+        // The document is public; the API it describes is not reachable from the public host (the
+        // proxy redirects /api/v1 to loopback and denies it). Say so in the document itself: the
+        // server to call is the loopback one, named in the description for whoever operates locally.
+        const info = { ...(doc.info || {}), description: [doc.info && doc.info.description, 'The API itself is loopback-only: it answers at http://127.0.0.1:4720 on the service host, not from the public web. This document is public; the operations are not reachable from sources.openvibe.network.'].filter(Boolean).join('\n\n') };
+        res.set('Cache-Control', 'public, max-age=3600').set('Access-Control-Allow-Origin', '*').json({ ...doc, info, servers: [{ url: 'http://127.0.0.1:4720', description: 'loopback only — not reachable from the public host' }], paths });
     });
     app.disable('x-powered-by');
     app.set('trust proxy', 'loopback');

@@ -17,6 +17,7 @@ t('the manifest names only what this host really serves', async () => {
     assert.strictEqual(r.body.name, 'OpenVibe.Sources');
     assert.strictEqual(r.body.home, 'https://sources.openvibe.network');
     assert.strictEqual(r.body.openapi, 'https://sources.openvibe.network/openapi.json');
+    assert.strictEqual(r.body.api, undefined, 'the loopback-only API is not advertised as a public endpoint');
     assert.strictEqual(r.headers.get('cache-control'), 'no-store', 'the manifest obeys the host no-store policy');
     // Every URL the manifest advertises answers (the llms/sitemap files are served, not invented).
     assert.strictEqual(r.body.llms, 'https://sources.openvibe.network/llms.txt');
@@ -35,6 +36,9 @@ t('the manifest names only what this host really serves', async () => {
     const openapi = await get('/openapi.json');
     assert.strictEqual(openapi.status, 200, openapi.text.slice(0, 200));
     assert.match(openapi.text, /"openapi"/);
+    const openapiDoc = JSON.parse(openapi.text);
+    assert.strictEqual(openapiDoc.servers[0].url, 'http://127.0.0.1:4720', 'the OpenAPI server is the loopback API, not the public host');
+    assert.match(openapiDoc.info.description, /loopback-only/, 'the OpenAPI document identifies the API as loopback-only');
 });
 
 t('the home twin carries the HTML page\'s facts', async () => {

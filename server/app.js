@@ -79,6 +79,7 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
     app.use((req, res, next) => {
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Vary', 'Accept');
         next();
     });
     if (places) app.use(placesRouter({ places }));

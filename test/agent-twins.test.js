@@ -29,6 +29,41 @@ t('the manifest names only what this host really serves', async () => {
     assert.ok(llms.text.includes('## Command line'), 'llms.txt has a Command line section');
     assert.ok(llms.text.includes(`curl -fsS "https://sources.openvibe.network/openapi.json" | jq '.paths | keys | length'`));
     assert.ok(llms.text.includes(`curl -fsS -H "Accept: text/markdown" "https://sources.openvibe.network/" | head -20`));
+    const block = /## Command line[\s\S]*?```sh\n([\s\S]*?)```/.exec(llms.text);
+    assert.ok(block, 'llms.txt has a fenced Command line shell block');
+    const commands = block[1].split('\n').map((line) => line.trim()).filter((line) => line.startsWith('curl '));
+    assert.strictEqual(commands.length, 2, 'two curl recipes');
+    assert.deepStrictEqual(commands, [
+        `curl -fsS "https://sources.openvibe.network/openapi.json" | jq '.paths | keys | length'`,
+        `curl -fsS -H "Accept: text/markdown" "https://sources.openvibe.network/" | head -20`,
+    ], 'both complete printed recipe commands match exactly');
+    const noStoreAccept = (r, label) => {
+        assert.strictEqual(r.headers.get('cache-control'), 'no-store', `${label}: no-store`);
+        assert.match(r.headers.get('vary') || '', /\bAccept\b/i, `${label}: Vary: Accept`);
+    };
+    // Execute the printed recipes with fixed Node HTTP requests (no shell tools required): the OpenAPI JSON
+    // path-count pipeline and the Accept: text/markdown home recipe, in both warm cache orders.
+    const openapiForRecipe = await get('/openapi.json');
+    assert.strictEqual(openapiForRecipe.status, 200);
+    const spec = JSON.parse(openapiForRecipe.text);
+    assert.ok(spec.paths && Object.keys(spec.paths).length > 0, 'OpenAPI recipe path count is positive');
+    const warmHtml = await get('/', { headers: { Accept: 'text/html' } });
+    assert.strictEqual(warmHtml.status, 200);
+    assert.match(warmHtml.headers.get('content-type'), /^text\/html/);
+    noStoreAccept(warmHtml, 'HTML warmed first');
+    const md = await get('/', { headers: { Accept: 'text/markdown' } });
+    assert.strictEqual(md.status, 200);
+    assert.match(md.headers.get('content-type'), /^text\/markdown/);
+    noStoreAccept(md, 'Markdown after HTML');
+    assert.match(md.text, /^---\ntitle:/, 'Markdown recipe returns front-matter Markdown after HTML was warmed');
+    assert.ok(md.text.split('\n').slice(0, 20).join('\n').trim().length > 0, 'Markdown recipe output has content in the first 20 lines');
+    assert.ok(!/<\/?(?:html|head|body)\b/i.test(md.text), 'Markdown recipe returns no HTML');
+    const mdAgain = await get('/', { headers: { Accept: 'text/markdown' } });
+    assert.match(mdAgain.text, /^---\n/, 'Markdown answer stays Markdown on a second read');
+    noStoreAccept(mdAgain, 'Markdown first in second order');
+    const htmlAgain = await get('/', { headers: { Accept: 'text/html' } });
+    assert.match(htmlAgain.headers.get('content-type'), /^text\/html/, 'HTML home stays HTML after the Markdown answer');
+    noStoreAccept(htmlAgain, 'HTML after Markdown');
     const twin = await get('/index.md');
     const full = await get('/llms-full.txt');
     assert.strictEqual(full.status, 200);

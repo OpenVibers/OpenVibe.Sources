@@ -225,6 +225,15 @@ This host serves one public page. Its full text is the Markdown twin; the API is
 ## API
 
 - [OpenAPI](https://sources.openvibe.network/openapi.json): the service's public API document (capabilities are service-token gated; /api/v1 itself is not public)
+
+## Command line
+
+Public Sources JSON and Markdown with curl and jq:
+
+\`\`\`sh
+curl -fsS "https://sources.openvibe.network/openapi.json" | jq '.paths | keys | length'
+curl -fsS -H "Accept: text/markdown" "https://sources.openvibe.network/" | head -20
+\`\`\`
 `);
         });
         app.get('/sitemap.xml', (_req, res) => {

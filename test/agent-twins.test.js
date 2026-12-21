@@ -26,6 +26,9 @@ t('the manifest names only what this host really serves', async () => {
     const llms = await get('/llms.txt');
     assert.strictEqual(llms.status, 200, llms.text.slice(0, 200));
     assert.ok(llms.text.includes('# OpenVibe.Sources') && llms.text.includes('https://sources.openvibe.network/index.md'), llms.text);
+    assert.ok(llms.text.includes('## Command line'), 'llms.txt has a Command line section');
+    assert.ok(llms.text.includes(`curl -fsS "https://sources.openvibe.network/openapi.json" | jq '.paths | keys | length'`));
+    assert.ok(llms.text.includes(`curl -fsS -H "Accept: text/markdown" "https://sources.openvibe.network/" | head -20`));
     const twin = await get('/index.md');
     const full = await get('/llms-full.txt');
     assert.strictEqual(full.status, 200);

@@ -13,9 +13,11 @@
  * The first reading of a page is the baseline. robots.txt is asked as for every other fetch.
  *
  * The reads stay on the pages the registry names, and fail closed: only an https terms page is read; without a robots.txt answer that says yes
- * (no checker, no answer, an unreachable robots.txt) nothing is asked; a redirect may only go on to an https page of the same site (the page's
+ * from a policy that was read (no checker, no answer, an answer that does not say which policy it rests on, an unreachable robots.txt, or no
+ * robots.txt at all, which RFC 9309 lets an ordinary fetch treat as no rules but which says no yes) nothing is asked; a redirect may only go on to an https page of the same site (the page's
  * host without "www.", or a name under it), and its own robots.txt is asked first. Anything else is a page that could not be read, with the
- * reason, and the address it pointed to is never asked.
+ * reason, and the address it pointed to is never asked. A fetch that does not say where it ended is not taken as the terms either. Once
+ * robots.txt says yes again, the next week's read goes on as before.
  */
 const crypto = require('crypto');
 const rights = require('openvibe-sdk/data-rights');
@@ -46,7 +48,14 @@ function sentencesOf(html) {
 /** The terms page's own site: its host without a leading "www.". A redirect may stay on it or go to a name under it, nowhere else. */
 const siteOf = (host) => String(host).toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
 const onSite = (host, site) => { const h = siteOf(host); return h === site || h.endsWith(`.${site}`); };
-const robotsSay = (v, where) => (v && v.allowed === true ? null : (v && v.reason) || `robots.txt of ${where} asks us not to read it`);
+/** null when robots.txt was read and says yes; otherwise why not. Only an answer resting on a read robots.txt ('parsed') is a yes. */
+const robotsSay = (v, where) => {
+    if (!v || typeof v !== 'object') return `robots.txt of ${where} gave no answer, so the page is not read`;
+    if (v.allowed !== true) return v.reason || `robots.txt of ${where} asks us not to read it`;
+    if (v.policy === 'parsed') return null;
+    if (v.policy === 'unavailable') return `${where} has no robots.txt to say yes${v.detail ? ` (${v.detail})` : ''}, so the page is not read`;
+    return `robots.txt of ${where} gave no verified answer, so the page is not read`;
+};
 
 const keyOf = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const hashOf = (sentences) => crypto.createHash('sha256').update(sentences.map(keyOf).sort().join('\n')).digest('hex');
@@ -82,8 +91,9 @@ function createTermsWatch({ db, fetcher, robots = null, now = () => Date.now(), 
                     return refuse ? { refuse } : null;
                 },
             });
-            const landed = r.finalUrl ? new URL(r.finalUrl) : null;
-            if (landed && (landed.protocol !== 'https:' || !onSite(landed.hostname, site))) return failed(`it ended on ${landed.hostname}, off the terms page's own site`);
+            if (!r || !r.finalUrl) return failed('the fetch did not say where it ended, so it is not taken as the terms');
+            const landed = new URL(r.finalUrl);
+            if (landed.protocol !== 'https:' || !onSite(landed.hostname, site)) return failed(`it ended on ${landed.hostname}, off the terms page's own site`);
             if (r.status !== 200) return failed(`it answered ${r.status}`);
             sentences = sentencesOf(r.body.toString('utf8'));
         } catch (err) { return failed(err.message || err); }

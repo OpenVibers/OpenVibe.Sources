@@ -132,7 +132,7 @@ t('redirects to an internal address are refused', async () => {
     } finally { await s.close(); }
 });
 
-t('a corrupt stored rules value is treated as no rules, not thrown on', async () => {
+t('a corrupt stored rules value is not thrown on: robots.txt is read again (here a 404, so the feed may be fetched)', async () => {
     const s = await site({ '/feed.xml': () => ({ body: FEED }) });
     try {
         await svc.registry.create(sourceDef({ key: 'corrupt-robots', endpoints: [`${s.origin}/feed.xml`] }), 'test');
@@ -151,6 +151,7 @@ t('a corrupt stored rules value is treated as no rules, not thrown on', async ()
         } finally { console.warn = realWarn; }
         assert.deepStrictEqual(states, ['ok'], 'a corrupt row does not fail the run');
         assert.ok(s.hits('/feed.xml').length > 0, 'the feed was still fetched');
+        assert.strictEqual(s.hits('/robots.txt').length, 2, 'robots.txt was read again rather than taking the corrupt row as no rules');
         assert.strictEqual(warnings.filter(w => w.includes(s.origin)).length, 1, `one warning naming the origin: ${warnings.join(' | ')}`);
     } finally { await s.close(); }
 });

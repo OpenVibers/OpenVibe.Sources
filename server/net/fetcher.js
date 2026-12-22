@@ -4,7 +4,7 @@
  * manual redirects re-checked hop by hop, conditional headers, one overall deadline covering
  * connect + headers + body, a byte cap applied to the decoded body, and no cookies.
  *
- *   fetchUrl(url, { headers, etag, lastModified, beforeHop(url) }) →
+ *   fetchUrl(url, { headers, etag, lastModified, beforeHop(url) → null to go on | { refuse } }) →
  *     { kind: 'response', status, headers, body (Buffer|null), finalUrl, bytes }
  *   or throws FetchError { code: timeout | too_large | address_refused | port_refused | bad_url |
  *     too_many_redirects | network | hop_refused, detail }
@@ -16,6 +16,18 @@ const { GuardError } = require('./guard');
 
 class FetchError extends Error {
     constructor(code, detail) { super(detail); this.code = code; }
+}
+
+/**
+ * A redirect hop goes on only when beforeHop answers nothing (null or undefined). Any other answer is a refusal: `{ refuse }` with
+ * its reason, and a refusal without a reason (`{ refuse: null }`, a caller passing on an empty robots reason) or an answer of
+ * another shape is still a refusal, never a go-ahead.
+ */
+async function askHop(beforeHop, next) {
+    const verdict = await beforeHop(next);
+    if (verdict === null || verdict === undefined) return;
+    const why = verdict && typeof verdict === 'object' && typeof verdict.refuse === 'string' && verdict.refuse ? verdict.refuse : `the redirect to ${next.host} was refused`;
+    throw new FetchError('hop_refused', why);
 }
 
 function createFetcher({ guard, userAgent, timeoutMs = 20000, maxBytes = 5 * 1024 * 1024, maxRedirects = 5 }) {
@@ -100,10 +112,7 @@ function createFetcher({ guard, userAgent, timeoutMs = 20000, maxBytes = 5 * 102
             if (hop >= maxRedirects) throw new FetchError('too_many_redirects', `more than ${maxRedirects} redirects`);
             let next;
             try { next = guard.checkUrl(new URL(r.redirect, url).toString()); } catch (err) { throw new FetchError(err.code || 'bad_url', `redirect: ${err.message}`); }
-            if (beforeHop) {
-                const verdict = await beforeHop(next);
-                if (verdict && verdict.refuse) throw new FetchError('hop_refused', verdict.refuse);
-            }
+            if (beforeHop) await askHop(beforeHop, next);
             // Conditional headers belong to the original resource only; credentials never leave
             // the origin they were configured for.
             delete h['If-None-Match'];
@@ -210,10 +219,7 @@ function createFetcher({ guard, userAgent, timeoutMs = 20000, maxBytes = 5 * 102
             if (hop >= maxRedirects) throw new FetchError('too_many_redirects', `more than ${maxRedirects} redirects`);
             let next;
             try { next = guard.checkUrl(new URL(r.redirect, url).toString()); } catch (err) { throw new FetchError(err.code || 'bad_url', `redirect: ${err.message}`); }
-            if (beforeHop) {
-                const verdict = await beforeHop(next);
-                if (verdict && verdict.refuse) throw new FetchError('hop_refused', verdict.refuse);
-            }
+            if (beforeHop) await askHop(beforeHop, next);
             if (next.origin !== url.origin) for (const name of ['Authorization']) delete h[name];
             url = next;
         }

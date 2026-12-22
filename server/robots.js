@@ -14,6 +14,13 @@
  *     starts from the sitemaps the site names (server/crawl.js)
  * A source-adapter name is never permission to fetch (roadmap anti-goal 26): if robots says no,
  * the fetch run is `robots_denied` and nothing is requested.
+ *
+ * Every answer says which policy it rests on (`policy`): 'parsed' (a robots.txt was read and its rules
+ * decided), 'unavailable' (4xx: there is no robots.txt; RFC 9309 lets an ordinary fetch go on, and a
+ * caller that needs a robots.txt to say yes, like the terms watch, refuses it) or 'unreachable'. A
+ * stored row that is not a verified policy (unknown outcome, rules that do not read back as rules) is
+ * never taken as "no rules": robots.txt is read again, and if that still gives no verified policy the
+ * answer is a disallow ('unverified').
  */
 
 // 'OpenVibeBot,OpenVibeSources' → ['openvibebot', 'openvibesources']
@@ -105,7 +112,7 @@ function isAllowed(parsed, pathWithQuery) {
 
 /**
  * createRobots({ db, fetcher, agent, ttlMs, maxBytes, now, beforeRequest(host) })
- *   check(url) → { allowed, reason, crawlDelaySec, source: 'cache'|'fetched' }
+ *   check(url) → { allowed, policy: 'parsed'|'unavailable'|'unreachable'|'unverified', reason, crawlDelaySec, source: 'cache'|'fetched' }
  *   matcher(url) → (pathWithQuery) → allowed, for the url's origin (a crawl filtering a sitemap's thousands of URLs)
  *   sitemaps(url) → the Sitemap URLs the origin's robots.txt names
  */
@@ -144,32 +151,39 @@ function createRobots({ db, fetcher, agent, ttlMs, maxBytes, now = () => Date.no
         return full;
     }
 
-    async function entry(origin) {
-        const cached = await get.get(origin);
-        if (cached && cached.expires_at > now()) return { row: cached, source: 'cache' };
-        if (!inflight.has(origin)) inflight.set(origin, load(origin).finally(() => inflight.delete(origin)));
-        return { row: await inflight.get(origin), source: 'fetched' };
-    }
-
-    function storedRules(row) {
+    /** The verified policy of a stored row, or null: only an outcome we write, and for 'parsed' rules that read back as rules. */
+    function policyOf(row) {
+        if (!row) return null;
+        if (row.outcome === 'unreachable' || row.outcome === 'unavailable') return { outcome: row.outcome, rules: [] };
+        if (row.outcome !== 'parsed') return null;
         try {
             const rules = JSON.parse(row.rules);
-            return Array.isArray(rules) ? rules : [];
-        } catch (err) {
-            // A corrupt stored row must not throw: treat it as no rules and warn once per origin.
-            if (!warned.has(row.origin)) {
-                warned.add(row.origin);
-                console.warn(`[robots] unreadable stored rules for ${row.origin}: ${err.message}`);
+            if (Array.isArray(rules) && rules.every(r => r && typeof r === 'object' && typeof r.allow === 'boolean' && typeof r.path === 'string')) return { outcome: 'parsed', rules };
+        } catch { /* not rules: not a verified policy */ }
+        return null;
+    }
+
+    async function entry(origin) {
+        const cached = await get.get(origin);
+        if (cached && cached.expires_at > now()) {
+            const policy = policyOf(cached);
+            if (policy) return { row: cached, policy, source: 'cache' };
+            // A corrupt stored row must not throw and is not "no rules": warn once per origin and read robots.txt again.
+            if (!warned.has(origin)) {
+                warned.add(origin);
+                console.warn(`[robots] unreadable stored rules for ${origin} (outcome ${cached.outcome}): reading robots.txt again`);
             }
-            return [];
         }
+        if (!inflight.has(origin)) inflight.set(origin, load(origin).finally(() => inflight.delete(origin)));
+        const row = await inflight.get(origin);
+        return { row, policy: policyOf(row), source: 'fetched' };
     }
 
     async function matcher(input) {
-        const { row } = await entry(new URL(input).origin);
-        if (row.outcome === 'unreachable') return () => false;
-        if (row.outcome === 'unavailable') return () => true;
-        return compileRules(storedRules(row));
+        const { policy } = await entry(new URL(input).origin);
+        if (!policy || policy.outcome === 'unreachable') return () => false;
+        if (policy.outcome === 'unavailable') return () => true;
+        return compileRules(policy.rules);
     }
 
     async function sitemaps(input) {
@@ -182,15 +196,17 @@ function createRobots({ db, fetcher, agent, ttlMs, maxBytes, now = () => Date.no
 
     async function check(input) {
         const url = new URL(input);
-        const { row, source } = await entry(url.origin);
-        if (row.outcome === 'unreachable') {
+        const { row, policy, source } = await entry(url.origin);
+        if (!policy) return { allowed: false, policy: 'unverified', reason: `robots.txt of ${url.origin} gave no verified policy`, crawlDelaySec: null, source };
+        if (policy.outcome === 'unreachable') {
             // A refused address/port is a policy refusal of the host itself, not a robots answer.
             const code = row.status == null ? String(row.detail || '').split(':')[0] : null;
-            return { allowed: false, reason: `robots.txt unreachable (${row.detail})`, crawlDelaySec: null, source, refusedCode: ['address_refused', 'port_refused', 'bad_url'].includes(code) ? code : null };
+            return { allowed: false, policy: 'unreachable', reason: `robots.txt unreachable (${row.detail})`, crawlDelaySec: null, source, refusedCode: ['address_refused', 'port_refused', 'bad_url'].includes(code) ? code : null };
         }
-        if (row.outcome === 'unavailable') return { allowed: true, reason: null, crawlDelaySec: null, source };
-        const allowed = isAllowed({ rules: storedRules(row) }, url.pathname + url.search);
-        return { allowed, reason: allowed ? null : `disallowed by ${url.origin}/robots.txt`, crawlDelaySec: row.crawl_delay_sec, source };
+        // No robots.txt (4xx): RFC 9309 places no restrictions, and the answer says so rather than passing for a robots.txt that said yes.
+        if (policy.outcome === 'unavailable') return { allowed: true, policy: 'unavailable', reason: null, detail: row.detail || null, crawlDelaySec: null, source };
+        const allowed = isAllowed({ rules: policy.rules }, url.pathname + url.search);
+        return { allowed, policy: 'parsed', reason: allowed ? null : `disallowed by ${url.origin}/robots.txt`, crawlDelaySec: row.crawl_delay_sec, source };
     }
 
     return { check, matcher, sitemaps, forget: async (origin) => await db.prepare('DELETE FROM robots_cache WHERE origin = ?').run(origin) };

@@ -19,7 +19,9 @@
  *
  * A source with retire_after_sec (jobs, listings) retires what its feed stopped showing: after a run
  * in which every endpoint answered (ok or 304) and none failed, its items not seen for that long are
- * removed as gone_from_source. A 304 counts as seeing again what the endpoint's last good parse saw.
+ * removed as gone_from_source. A 304 counts as seeing again what the endpoint's last good parse saw. When the setting is
+ * switched on for a source that had it off, nothing is retired until every endpoint has been parsed again in full
+ * (RETIRE_BASELINE, server/items.js).
  *
  * A crawl source (type crawl) walks its site's frontier instead of a list of endpoints (server/crawl.js): one fetch_runs
  * row per page, a page's own failure stays the page's, and the source fails only when the site does. While pages are
@@ -33,6 +35,7 @@ const githubAdapter = require('./adapters/github');
 const { createGithub } = require('./github');
 const extract = require('./adapters/extract');
 const { createCrawler } = require('./crawl');
+const { RETIRE_BASELINE } = require('./items');
 const { sha256, decodeBody, ParseError } = require('./adapters/util');
 
 const FAILURE_STATES = new Set(['http_error', 'timeout', 'robots_denied', 'parse_error', 'rate_limited']);
@@ -65,6 +68,8 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         stateGet: db.prepare('SELECT value FROM source_state WHERE source_key = ? AND name = ?'),
         stateSet: db.prepare(`INSERT INTO source_state (source_key, name, value, updated_at) VALUES (@k, @n, @v, @at)
             ON CONFLICT(source_key, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`),
+        stateDrop: db.prepare('DELETE FROM source_state WHERE source_key = ? AND name = ?'),
+        dropValidators: db.prepare('UPDATE endpoint_state SET etag = NULL, last_modified = NULL WHERE source_key = ? AND url = ?'),
         lastOk: db.prepare(`SELECT id FROM fetch_runs WHERE source_key = ? AND endpoint_url = ? AND state = 'ok' ORDER BY rid DESC LIMIT 1`),
         finish: db.prepare(`UPDATE sources SET last_run_at = @at, last_state = @state, consecutive_failures = @failures,
             last_success_at = COALESCE(@success_at, last_success_at), next_due_at = @next_due, not_before = @not_before WHERE key = @key`),
@@ -631,6 +636,16 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         record: { baseRun, insertRun: (r) => st.insertRun.run(r), requested: (t, key) => st.requested.run(t, key) },
     });
 
+    /** The source's pending retirement baseline, `{ since, endpoints }` (the endpoints parsed in full since), or null. */
+    async function retireHold(source) {
+        const saved = await st.stateGet.get(source.key, RETIRE_BASELINE);
+        if (!saved) return null;
+        let value = null;
+        try { value = JSON.parse(saved.value); } catch { value = null; }
+        const endpoints = value && Array.isArray(value.endpoints) ? value.endpoints.filter((u) => typeof u === 'string') : [];
+        return { since: value && Number.isFinite(value.since) ? value.since : null, endpoints };
+    }
+
     /** Every endpoint in order (feeds, sitemaps, JSON-LD pages, APIs). */
     async function fetchEndpoints(source, row, trigger, t) {
         const runs = [];
@@ -639,6 +654,12 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         let allAnswered = true;     // every endpoint ok or 304: what retirement needs to trust the feed
         let notBefore = 0;
         let failures = row.consecutive_failures;
+        const retires = Boolean(source.retire_after_sec) && source.type !== 'bulk';
+        // Retirement was switched on after the stamps were sampled: held until every endpoint is parsed again in full
+        // (RETIRE_BASELINE, server/items.js). An endpoint still to parse is asked without validators, as a 304 would not say
+        // what it lists now.
+        const hold = retires ? await retireHold(source) : null;
+        if (hold) for (const e of source.endpoints) if (!hold.endpoints.includes(e.url)) await st.dropValidators.run(source.key, e.url);
         for (const endpoint of source.endpoints) {
             let out;
             try {
@@ -661,13 +682,22 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             if (out.failed) { anyFailure = true; failures = row.consecutive_failures + 1; }
             if (out.success) anySuccess = true;
             else allAnswered = false;
+            if (hold && out.recorded && out.run.state === 'ok' && !hold.endpoints.includes(endpoint.url)) hold.endpoints.push(endpoint.url);
             if (out.notBefore) notBefore = Math.max(notBefore, out.notBefore);
             if (!out.recorded) await recordNoItems(source, out.run, { countsAsFailure: out.failed, failures });
             runs.push(out.run);
             if (out.run.state === 'rate_limited') break;   // the site asked us to stop
         }
 
-        if (source.retire_after_sec && source.type !== 'bulk' && anySuccess && allAnswered && !anyFailure) {
+        let held = false;
+        if (hold) {
+            if (source.endpoints.every((e) => hold.endpoints.includes(e.url))) await st.stateDrop.run(source.key, RETIRE_BASELINE);
+            else {
+                held = true;
+                await st.stateSet.run({ k: source.key, n: RETIRE_BASELINE, v: JSON.stringify(hold), at: now() });
+            }
+        }
+        if (retires && !held && anySuccess && allAnswered && !anyFailure) {
             try {
                 const retired = await items.retireUnseen(source, now() - source.retire_after_sec * 1000);
                 if (retired) log.log(`[ingest] ${source.key}: retired ${retired} item(s) the feed stopped showing`);

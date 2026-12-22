@@ -6,7 +6,9 @@
  *   - after a good run, an item not seen for that long is removed as gone_from_source (a change, an event);
  *   - an item seen within the window stays; a 304 counts as seeing again what the last good parse saw;
  *   - a failed run retires nothing, and a source without the setting keeps every item;
- *   - like any removal it is sticky: the item showing up again does not bring it back.
+ *   - like any removal it is sticky: the item showing up again does not bring it back;
+ *   - switched on for a source that had it off (whose unchanged items were stamped at most once an hour), it retires
+ *     nothing until every endpoint has been parsed again in full: not on a 304, not after a partial or failed pass.
  */
 const assert = require('assert');
 const { boot, site, sourceDef, rss, suite } = require('./helpers');
@@ -19,6 +21,7 @@ let web;
 let listed;
 let status;
 let etag;
+let more = { status: 200, listed: ['m'], etag: '"m1"' };
 
 const feed = () => rss(listed.map((g) => ({ guid: g, title: `Job ${g}`, link: `https://jobs.example.org/${g}` })));
 const run = async (key) => await svc.ingest.run(key, { trigger: 'manual' });
@@ -36,6 +39,12 @@ t('boot', async () => {
             if (status !== 200) return { status, body: 'down' };
             if (etag && req.headers['if-none-match'] === etag) return { status: 304 };
             return { headers: { 'Content-Type': 'application/rss+xml', ETag: etag }, body: feed() };
+        },
+        '/more.xml': (req) => {
+            if (more.status !== 200) return { status: more.status, body: 'down' };
+            if (req.headers['if-none-match'] === more.etag) return { status: 304 };
+            const body = rss(more.listed.map((g) => ({ guid: g, title: `Job ${g}`, link: `https://jobs.example.org/${g}` })));
+            return { headers: { 'Content-Type': 'application/rss+xml', ETag: more.etag }, body };
         },
     });
 });
@@ -111,6 +120,74 @@ t('a source without the setting keeps every item, however long ago it was seen',
     await run('news-keep');
     assert.deepStrictEqual(await live('news-keep'), ['x', 'y']);
     assert.strictEqual((await removedEvents('news-keep')).length, 0);
+});
+
+t('switched on after sampled stamps: nothing still listed is retired, through a 304, a partial pass and a failure', async () => {
+    const key = 'jobs-late';
+    const urls = [`${web.origin}/jobs.xml?late`, `${web.origin}/more.xml`];
+    const hold = async () => (await svc.db.prepare("SELECT value FROM source_state WHERE source_key = ? AND name = 'retire_baseline'").get(key)) || null;
+    const again = async () => {
+        await svc.db.prepare('UPDATE sources SET last_request_at = NULL, not_before = 0 WHERE key = ?').run(key);
+        return (await run(key)).runs.map((r) => r.state);
+    };
+    await svc.registry.create(sourceDef({ key, category: 'jobs', endpoints: urls }), 'test');
+    show(['p', 'q'], '"p1"');
+    more = { status: 200, listed: ['m'], etag: '"m1"' };
+    assert.deepStrictEqual(await again(), ['ok', 'ok']);
+    const t0 = clock;
+
+    // Twenty minutes later both feeds answer in full with the same items: unchanged, so not stamped (at most once an hour);
+    // the items keep the first run while the endpoints' last good parse is the second.
+    clock += 20 * 60 * 1000;
+    show(['p', 'q'], '"p2"');
+    more.etag = '"m2"';
+    assert.deepStrictEqual(await again(), ['ok', 'ok']);
+    assert.ok((await itemsOf(key)).every((i) => Number(i.retrieved_at) === t0), 'sampled: the stamps stayed at the first run');
+
+    await svc.registry.patch(key, { retire_after_sec: 3600 }, 'test');
+    assert.deepStrictEqual(JSON.parse((await hold()).value).endpoints, [], 'switching it on holds retirement');
+    const before = web.hits('/jobs.xml').length;
+
+    // A partial pass: the jobs feed is asked without its validators (a 304 would not say what it lists now) and parsed in
+    // full; the other feed fails. Nothing is retired and the hold stays, with the feed that was parsed.
+    clock += 70 * 60 * 1000;
+    more.status = 503;
+    assert.deepStrictEqual(await again(), ['ok', 'http_error']);
+    assert.strictEqual(web.hits('/jobs.xml').slice(before)[0].headers['if-none-match'], undefined);
+    assert.deepStrictEqual(JSON.parse((await hold()).value).endpoints, [urls[0]]);
+    assert.deepStrictEqual(await live(key), ['m', 'p', 'q']);
+
+    // The jobs feed answers 304 (its fresh parse saw p and q), the other is parsed in full: the baseline is complete and
+    // retirement runs, more than an hour after p and q were last stamped before the switch. Nothing still listed goes.
+    clock += 10 * 60 * 1000;
+    more.status = 200;
+    assert.deepStrictEqual(await again(), ['not_modified', 'ok']);
+    assert.strictEqual(await hold(), null, 'every endpoint parsed: the hold is gone');
+    assert.deepStrictEqual(await live(key), ['m', 'p', 'q']);
+    assert.strictEqual((await removedEvents(key)).length, 0);
+
+    // Retirement works as before once the hold is gone.
+    clock += 2 * HOUR;
+    show(['p'], '"p3"');
+    assert.deepStrictEqual(await again(), ['ok', 'not_modified']);
+    assert.deepStrictEqual(await live(key), ['m', 'p']);
+});
+
+t('a hold is written only when the setting is switched on, and a pass that fails everywhere keeps it', async () => {
+    const key = 'jobs-switch';
+    await svc.registry.create(sourceDef({ key, category: 'jobs', endpoints: [`${web.origin}/more.xml?switch`], retire_after_sec: 3600 }), 'test');
+    const hold = async () => (await svc.db.prepare("SELECT value FROM source_state WHERE source_key = ? AND name = 'retire_baseline'").get(key)) || null;
+    assert.strictEqual(await hold(), null, 'created with it on: every stamp is exact from the start');
+    await svc.registry.patch(key, { retire_after_sec: 7200 }, 'test');
+    assert.strictEqual(await hold(), null, 'a new window on a source that already retires');
+    await svc.registry.patch(key, { retire_after_sec: null }, 'test');
+    await svc.registry.patch(key, { retire_after_sec: 3600 }, 'test');
+    assert.ok(await hold(), 'off, then on again');
+    await svc.db.prepare('UPDATE sources SET last_request_at = NULL, not_before = 0 WHERE key = ?').run(key);
+    more.status = 503;
+    assert.deepStrictEqual((await run(key)).runs.map((r) => r.state), ['http_error']);
+    assert.deepStrictEqual(JSON.parse((await hold()).value).endpoints, []);
+    more.status = 200;
 });
 
 t('close', async () => {

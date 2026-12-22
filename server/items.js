@@ -40,6 +40,17 @@ function contentHash(it) {
  */
 const SEEN_STEP_MS = 60 * 60 * 1000;
 
+/**
+ * The source_state row that holds back retirement after retire_after_sec is switched on for a source that had it off. Until
+ * then its unchanged items were stamped at most once an hour, so an item the feed still lists can carry an old stamp and a
+ * run older than the endpoint's last good parse, which a 304 (seenAgain) never refreshes. Retiring by those stamps would
+ * remove, for good, items that are still listed. So the switch writes `{ since, endpoints: [] }` (server/registry.js), and
+ * retirement waits (server/ingest.js) until every endpoint has had a fresh full parse with the setting on (an `ok` run,
+ * never a 304: its validators are dropped while it is pending), each one counted as it comes; a failed, rate-limited or
+ * partial pass adds only the endpoints it parsed. Then the row is deleted and retirement runs as before.
+ */
+const RETIRE_BASELINE = 'retire_baseline';
+
 function createItems({ db, emitEvent, now = () => Date.now() }) {
     const st = {
         byIdentity: db.prepare('SELECT * FROM items WHERE source_key = ? AND identity = ?'),
@@ -53,9 +64,8 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
         update: db.prepare(`UPDATE items SET kind = @kind, canonical_url = @canonical_url, title = @title, summary = @summary, authors = @authors,
             published_at = @published_at, source_updated_at = @source_updated_at, fields = @fields, content_hash = @content_hash,
             raw_body_hash = @raw_body_hash, parser_version = @parser_version, license_note = @license_note, terms_note = @terms_note,
-            retrieved_at = GREATEST(retrieved_at, @retrieved_at), revision = revision + 1,
-            last_fetch_run_id = CASE WHEN retrieved_at <= @retrieved_at THEN @last_fetch_run_id ELSE last_fetch_run_id END, change_seq = @change_seq
-            WHERE id = @id`),
+            retrieved_at = @retrieved_at, revision = revision + 1, last_fetch_run_id = @last_fetch_run_id, change_seq = @change_seq
+            WHERE id = @id AND retrieved_at <= @retrieved_at AND removed_at IS NULL`),
         // The stamp and its run move together, forward only, and only when the stored stamp is at or before `floor`
         // (the sighting itself for a source that needs the exact run, an hour before it for the others).
         seen: db.prepare('UPDATE items SET retrieved_at = ?, last_fetch_run_id = ? WHERE id = ? AND retrieved_at <= ? AND removed_at IS NULL'),
@@ -200,7 +210,12 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
             } else if (cur.removed_at) {
                 counts.skipped++;           // removal is sticky
             } else if (cur.content_hash !== v.content_hash) {
-                await st.update.run({ ...v, id: cur.id, change_seq: await nextSeq(db, 'items') });
+                // A body and its evidence (stamp, run, raw body hash, parser) are one write. A run that commits after a newer
+                // one wrote the row (its stamp is older than the stored one, re-checked by the write itself) does not put its
+                // older body under the newer run's evidence, nor the newer body under its own: the row stays as the newer run
+                // left it, and the late body is counted as skipped.
+                const r = await st.update.run({ ...v, id: cur.id, change_seq: await nextSeq(db, 'items') });
+                if (!r || !r.changes) { counts.skipped++; continue; }
                 const saved = await st.byId.get(cur.id);
                 await st.revision.run(saved.id, saved.revision, saved.content_hash, saved.raw_body_hash, saved.parser_version, ctx.runId || null, ctx.retrievedAt, snapshot(saved));
                 await itemEvent('sources.item.updated', saved, { previous_content_hash: cur.content_hash });
@@ -304,4 +319,4 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
     return { ingest, remove, retireUnseen, retireRun, seenAgain, get, list, view, indexDocument, contentHash };
 }
 
-module.exports = { createItems, contentHash, STAFF_GROUPS, SEEN_STEP_MS };
+module.exports = { createItems, contentHash, STAFF_GROUPS, SEEN_STEP_MS, RETIRE_BASELINE };

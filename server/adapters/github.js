@@ -140,7 +140,8 @@ async function recordStars(db, sourceKey, list, at) {
     if (!Array.isArray(list) || !list.length) return 0;
     const day = isoDay(at);
     const stmt = db.prepare(`INSERT INTO github_stars (source_key, full_name, day, stars, captured_at) VALUES (@source_key, @full_name, @day, @stars, @captured_at)
-        ON CONFLICT (source_key, full_name, day) DO UPDATE SET stars = excluded.stars, captured_at = excluded.captured_at`);
+        ON CONFLICT (source_key, full_name, day) DO UPDATE SET stars = excluded.stars, captured_at = excluded.captured_at
+        WHERE github_stars.stars <> excluded.stars`);
     let n = 0;
     for (const row of list) {
         if (!row || !row.full_name || !Number.isFinite(row.stars)) continue;

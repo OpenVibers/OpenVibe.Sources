@@ -26,6 +26,14 @@ function contentHash(it) {
     }));
 }
 
+/**
+ * How far behind the stamp of an unchanged item may be (`retrieved_at`, `last_fetch_run_id`). A search polled every few minutes
+ * lists the same repositories again and again: 430,000 one-row updates a day for 35,000 repositories, each a new row version and
+ * three index entries. Retention counts in days. A source that retires what it no longer lists, and a crawled page (its items are
+ * found by the run that last saw them), need the exact run and keep it.
+ */
+const SEEN_STEP_MS = 60 * 60 * 1000;
+
 function createItems({ db, emitEvent, now = () => Date.now() }) {
     const st = {
         byIdentity: db.prepare('SELECT * FROM items WHERE source_key = ? AND identity = ?'),
@@ -190,7 +198,8 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
                 await indexEvent(source, saved);
                 counts.updated++;
             } else {
-                await st.seen.run(ctx.retrievedAt, ctx.runId || null, cur.id);
+                const exact = source.retire_after_sec || source.crawl;
+                if (exact || Math.abs(ctx.retrievedAt - Number(cur.retrieved_at)) >= SEEN_STEP_MS) await st.seen.run(ctx.retrievedAt, ctx.runId || null, cur.id);
                 counts.unchanged++;
             }
         }

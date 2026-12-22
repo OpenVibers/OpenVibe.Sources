@@ -72,6 +72,26 @@ t('a good fetch creates items with full provenance and an ok run', async () => {
     assert.ok(web.hits('/robots.txt')[0].at <= feedReq.at);
 });
 
+t('an unchanged item is stamped at most once an hour; a source that retires, and a crawled one, keep the exact run', async () => {
+    const parsed = { identity: 'seen-1', kind: 'article', title: 'Seen', canonical_url: 'https://news.example.org/seen' };
+    const at = Date.parse('2026-12-21T10:00:00Z'), minute = 60 * 1000;
+    const plain = { key: 'seen-plain', category: 'news' };
+    const see = async (source, runId, after) => {
+        const counts = await svc.db.tx(() => svc.items.ingest(source, [parsed], { runId, rawBodyHash: null, parserVersion: 'feed@3', retrievedAt: at + after * minute }));
+        const [row] = await itemsOf(source.key);
+        return [counts.unchanged, (Number(row.retrieved_at) - at) / minute, row.last_fetch_run_id, Number(row.revision)];
+    };
+    for (const key of ['seen-plain', 'seen-retires', 'seen-crawl']) await create(sourceDef({ key, endpoints: [`${web.origin}/feed.xml?${key}`] }));
+    await see(plain, 'run-0', 0);
+    assert.deepStrictEqual(await see(plain, 'run-1', 5), [1, 0, 'run-0', 1], 'five minutes later: counted, not written');
+    assert.deepStrictEqual(await see(plain, 'run-2', 59), [1, 0, 'run-0', 1]);
+    assert.deepStrictEqual(await see(plain, 'run-3', 60), [1, 60, 'run-3', 1], 'an hour later: stamp and run move together');
+    for (const source of [{ key: 'seen-retires', category: 'news', retire_after_sec: 86400 }, { key: 'seen-crawl', category: 'news', crawl: { sitemaps: true } }]) {
+        await see(source, 'run-0', 0);
+        assert.deepStrictEqual(await see(source, 'run-1', 5), [1, 5, 'run-1', 1], source.key);
+    }
+});
+
 t('conditional GET: the stored ETag is sent and a 304 is not_modified with nothing changed', async () => {
     await reset('news-a');
     const before = await itemsOf('news-a');

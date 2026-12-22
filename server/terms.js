@@ -11,6 +11,11 @@
  * entry (`checked`) to that day or later. Nothing is switched off here: what may be shown is decided in the entry, by a person or an agent who read.
  *
  * The first reading of a page is the baseline. robots.txt is asked as for every other fetch.
+ *
+ * The reads stay on the pages the registry names, and fail closed: only an https terms page is read; without a robots.txt answer that says yes
+ * (no checker, no answer, an unreachable robots.txt) nothing is asked; a redirect may only go on to an https page of the same site (the page's
+ * host without "www.", or a name under it), and its own robots.txt is asked first. Anything else is a page that could not be read, with the
+ * reason, and the address it pointed to is never asked.
  */
 const crypto = require('crypto');
 const rights = require('openvibe-sdk/data-rights');
@@ -38,6 +43,11 @@ function sentencesOf(html) {
     }
     return out;
 }
+/** The terms page's own site: its host without a leading "www.". A redirect may stay on it or go to a name under it, nowhere else. */
+const siteOf = (host) => String(host).toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
+const onSite = (host, site) => { const h = siteOf(host); return h === site || h.endsWith(`.${site}`); };
+const robotsSay = (v, where) => (v && v.allowed === true ? null : (v && v.reason) || `robots.txt of ${where} asks us not to read it`);
+
 const keyOf = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const hashOf = (sentences) => crypto.createHash('sha256').update(sentences.map(keyOf).sort().join('\n')).digest('hex');
 
@@ -55,10 +65,25 @@ function createTermsWatch({ db, fetcher, robots = null, now = () => Date.now(), 
                 ON CONFLICT (id) DO UPDATE SET url = EXCLUDED.url, tried_at = EXCLUDED.tried_at, error = EXCLUDED.error`).run(id, s.terms, at, String(why).slice(0, 200));
             return 'unreadable';
         };
-        let sentences;
+        let sentences, site;
+        try { const u = new URL(s.terms); if (u.protocol !== 'https:') return failed('the terms page is not https, so it is not read'); site = siteOf(u.hostname); }
+        catch { return failed('the terms address in the entry is not a URL'); }
+        if (!robots) return failed('robots.txt cannot be asked here, so the page is not read');
         try {
-            if (robots) { const v = await robots.check(s.terms); if (v && v.allowed === false) return failed('robots.txt asks us not to read it'); }
-            const r = await fetcher.fetchUrl(s.terms, { headers: { Accept: 'text/html' } });
+            const no = robotsSay(await robots.check(s.terms), site);
+            if (no) return failed(no);
+            const r = await fetcher.fetchUrl(s.terms, {
+                headers: { Accept: 'text/html' },
+                // every hop stays on the page's own site, over https, and asks that host's robots.txt first
+                beforeHop: async (next) => {
+                    if (next.protocol !== 'https:') return { refuse: `it sent us on to a plain http page on ${next.hostname}` };
+                    if (!onSite(next.hostname, site)) return { refuse: `it sent us on to ${next.hostname}, off the terms page's own site` };
+                    const refuse = robotsSay(await robots.check(next.toString()), next.hostname);
+                    return refuse ? { refuse } : null;
+                },
+            });
+            const landed = r.finalUrl ? new URL(r.finalUrl) : null;
+            if (landed && (landed.protocol !== 'https:' || !onSite(landed.hostname, site))) return failed(`it ended on ${landed.hostname}, off the terms page's own site`);
             if (r.status !== 200) return failed(`it answered ${r.status}`);
             sentences = sentencesOf(r.body.toString('utf8'));
         } catch (err) { return failed(err.message || err); }

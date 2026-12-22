@@ -19,8 +19,10 @@
  *
  * A source with retire_after_sec (jobs, listings) retires what its feed stopped showing: after a run
  * in which every endpoint answered (ok or 304) and none failed, its items not seen for that long are
- * removed as gone_from_source. A 304 counts as seeing again what the endpoint's last good parse saw. When the setting is
- * switched on for a source that had it off, nothing is retired until every endpoint has been parsed again in full
+ * removed as gone_from_source. A 304 counts as seeing again what the endpoint's last good parse saw; a run the site cut
+ * short (a GitHub search refused part way) did not see everything and retires nothing. When the setting is switched on
+ * for a source that had it off, nothing is retired until every endpoint has been parsed again in full (for GitHub: every
+ * query of the plan answered), and then with the hour's sampling allowance until the switch is a window and an hour old
  * (RETIRE_BASELINE, server/items.js).
  *
  * A crawl source (type crawl) walks its site's frontier instead of a list of endpoints (server/crawl.js): one fetch_runs
@@ -35,7 +37,7 @@ const githubAdapter = require('./adapters/github');
 const { createGithub } = require('./github');
 const extract = require('./adapters/extract');
 const { createCrawler } = require('./crawl');
-const { RETIRE_BASELINE } = require('./items');
+const { RETIRE_BASELINE, SEEN_STEP_MS } = require('./items');
 const { sha256, decodeBody, ParseError } = require('./adapters/util');
 
 const FAILURE_STATES = new Set(['http_error', 'timeout', 'robots_denied', 'parse_error', 'rate_limited']);
@@ -469,7 +471,13 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             await st.stateSet.run({ k: source.key, n: githubAdapter.STATE_NAME, v: JSON.stringify({ next: out.next, queries: out.queries, at: run.finished_at }), at: run.finished_at });
             await st.saveValidators.run({ k: source.key, u: endpoint.url, etag: null, lm: null, status: out.lastStatus, at: run.finished_at });
         });
-        return { run, failed: false, success: true, recorded: true, notBefore: out.notBefore };
+        // A run asks a share of the plan, and a refusal can cut that share short: what it lists is the answered queries'
+        // repositories, not everything the endpoint lists. `partial` keeps a cut-short run from releasing retirement, and
+        // `queries` lets the retirement baseline count the plan across runs (fetchEndpoints).
+        return {
+            run, failed: false, success: true, recorded: true, notBefore: out.notBefore, partial: Boolean(out.limited),
+            queries: { answered: Array.isArray(out.answered) ? out.answered : [], plan: Array.isArray(out.plan) ? out.plan : [] },
+        };
     }
 
     /**
@@ -636,14 +644,45 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         record: { baseRun, insertRun: (r) => st.insertRun.run(r), requested: (t, key) => st.requested.run(t, key) },
     });
 
-    /** The source's pending retirement baseline, `{ since, endpoints }` (the endpoints parsed in full since), or null. */
+    /**
+     * The source's retirement baseline, `{ since, endpoints, queries }` (the switch time, the endpoints parsed in full since,
+     * and for a GitHub endpoint the plan's queries answered since), or null. A switch time that cannot be read is taken as
+     * now and kept: later than the real one, so it only lengthens the allowance.
+     */
     async function retireHold(source) {
         const saved = await st.stateGet.get(source.key, RETIRE_BASELINE);
         if (!saved) return null;
         let value = null;
         try { value = JSON.parse(saved.value); } catch { value = null; }
         const endpoints = value && Array.isArray(value.endpoints) ? value.endpoints.filter((u) => typeof u === 'string') : [];
-        return { since: value && Number.isFinite(value.since) ? value.since : null, endpoints };
+        const queries = {};
+        if (value && value.queries && typeof value.queries === 'object') {
+            for (const [url, keys] of Object.entries(value.queries)) if (Array.isArray(keys)) queries[url] = keys.filter((k) => typeof k === 'string');
+        }
+        const hold = { since: value && Number.isFinite(value.since) ? value.since : null, endpoints, queries };
+        if (hold.since == null) {
+            hold.since = now();
+            await st.stateSet.run({ k: source.key, n: RETIRE_BASELINE, v: JSON.stringify(hold), at: hold.since });
+        }
+        return hold;
+    }
+
+    /**
+     * An `ok` run of `url` while the baseline is pending: a feed's parse lists everything the endpoint lists, so it counts at
+     * once. A GitHub run lists only the queries it had answered; the endpoint counts when every query of the plan has been
+     * answered since the switch, across runs.
+     */
+    function countParsed(hold, url, out) {
+        if (hold.endpoints.includes(url)) return;
+        if (!out.queries) {
+            if (!out.partial) hold.endpoints.push(url);
+            return;
+        }
+        const answered = new Set([...(hold.queries[url] || []), ...out.queries.answered]);
+        if (out.queries.plan.length && out.queries.plan.every((k) => answered.has(k))) {
+            hold.endpoints.push(url);
+            delete hold.queries[url];
+        } else hold.queries[url] = [...answered];
     }
 
     /** Every endpoint in order (feeds, sitemaps, JSON-LD pages, APIs). */
@@ -655,10 +694,11 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         let notBefore = 0;
         let failures = row.consecutive_failures;
         const retires = Boolean(source.retire_after_sec) && source.type !== 'bulk';
-        // Retirement was switched on after the stamps were sampled: held until every endpoint is parsed again in full
-        // (RETIRE_BASELINE, server/items.js). An endpoint still to parse is asked without validators, as a 304 would not say
-        // what it lists now.
+        // Retirement was switched on after the stamps were sampled: held until every endpoint is parsed again in full, then
+        // retiring with the sampling allowance until the switch is a window and an hour old (RETIRE_BASELINE, server/items.js).
+        // An endpoint still to parse is asked without validators, as a 304 would not say what it lists now.
         const hold = retires ? await retireHold(source) : null;
+        const holdWas = hold ? JSON.stringify(hold) : null;
         if (hold) for (const e of source.endpoints) if (!hold.endpoints.includes(e.url)) await st.dropValidators.run(source.key, e.url);
         for (const endpoint of source.endpoints) {
             let out;
@@ -682,24 +722,32 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             if (out.failed) { anyFailure = true; failures = row.consecutive_failures + 1; }
             if (out.success) anySuccess = true;
             else allAnswered = false;
-            if (hold && out.recorded && out.run.state === 'ok' && !hold.endpoints.includes(endpoint.url)) hold.endpoints.push(endpoint.url);
+            if (out.partial) allAnswered = false;   // cut short by the site: it did not list all it shows
+            if (hold && out.recorded && out.run.state === 'ok') countParsed(hold, endpoint.url, out);
             if (out.notBefore) notBefore = Math.max(notBefore, out.notBefore);
             if (!out.recorded) await recordNoItems(source, out.run, { countsAsFailure: out.failed, failures });
             runs.push(out.run);
             if (out.run.state === 'rate_limited') break;   // the site asked us to stop
         }
 
+        const at = now();
+        let cutoff = retires ? at - source.retire_after_sec * 1000 : 0;
         let held = false;
         if (hold) {
-            if (source.endpoints.every((e) => hold.endpoints.includes(e.url))) await st.stateDrop.run(source.key, RETIRE_BASELINE);
+            held = !source.endpoints.every((e) => hold.endpoints.includes(e.url));
+            // A stamp from before the switch (or from a run that started before it and ended within the hour) is a sample up
+            // to SEEN_STEP_MS behind its sighting. Until the cutoff is a step past the switch, such a stamp can still be inside the window, so the cutoff
+            // keeps the step; after that every such stamp is older than the cutoff less the step anyway, and the row goes.
+            if (!held && cutoff >= hold.since + SEEN_STEP_MS) await st.stateDrop.run(source.key, RETIRE_BASELINE);
             else {
-                held = true;
-                await st.stateSet.run({ k: source.key, n: RETIRE_BASELINE, v: JSON.stringify(hold), at: now() });
+                if (!held) cutoff -= SEEN_STEP_MS;
+                const value = JSON.stringify(hold);
+                if (value !== holdWas) await st.stateSet.run({ k: source.key, n: RETIRE_BASELINE, v: value, at });
             }
         }
         if (retires && !held && anySuccess && allAnswered && !anyFailure) {
             try {
-                const retired = await items.retireUnseen(source, now() - source.retire_after_sec * 1000);
+                const retired = await items.retireUnseen(source, cutoff);
                 if (retired) log.log(`[ingest] ${source.key}: retired ${retired} item(s) the feed stopped showing`);
             } catch (err) {
                 log.error(`[ingest] ${source.key}: retiring unseen items failed: ${err.stack || err}`);

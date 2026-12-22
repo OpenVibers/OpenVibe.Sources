@@ -8,13 +8,19 @@
  *   - a failed run retires nothing, and a source without the setting keeps every item;
  *   - like any removal it is sticky: the item showing up again does not bring it back;
  *   - switched on for a source that had it off (whose unchanged items were stamped at most once an hour), it retires
- *     nothing until every endpoint has been parsed again in full: not on a 304, not after a partial or failed pass.
+ *     nothing until every endpoint has been parsed again in full: not on a 304, not after a partial or failed pass;
+ *   - then it keeps that hour on top of the window until the switch is a window and an hour old, so an item seen
+ *     unchanged just before the switch is not retired before its window has passed;
+ *   - a GitHub search counts as parsed in full only once every query of its plan has been answered, and a run GitHub
+ *     cut short retires nothing.
  */
 const assert = require('assert');
 const { boot, site, sourceDef, rss, suite } = require('./helpers');
+const github = require('../server/adapters/github');
 
 const t = suite('retire');
 const HOUR = 3600 * 1000;
+const MIN = 60 * 1000;
 let clock = Date.parse('2026-10-23T00:00:00Z');
 let svc;
 let web;
@@ -22,6 +28,7 @@ let listed;
 let status;
 let etag;
 let more = { status: 200, listed: ['m'], etag: '"m1"' };
+let late = [];
 
 const feed = () => rss(listed.map((g) => ({ guid: g, title: `Job ${g}`, link: `https://jobs.example.org/${g}` })));
 const run = async (key) => await svc.ingest.run(key, { trigger: 'manual' });
@@ -46,6 +53,10 @@ t('boot', async () => {
             const body = rss(more.listed.map((g) => ({ guid: g, title: `Job ${g}`, link: `https://jobs.example.org/${g}` })));
             return { headers: { 'Content-Type': 'application/rss+xml', ETag: more.etag }, body };
         },
+        '/late.xml': () => ({
+            headers: { 'Content-Type': 'application/rss+xml' },
+            body: rss(late.map((g) => ({ guid: g, title: `Job ${g}`, link: `https://jobs.example.org/${g}` }))),
+        }),
     });
 });
 
@@ -162,15 +173,128 @@ t('switched on after sampled stamps: nothing still listed is retired, through a 
     clock += 10 * 60 * 1000;
     more.status = 200;
     assert.deepStrictEqual(await again(), ['not_modified', 'ok']);
-    assert.strictEqual(await hold(), null, 'every endpoint parsed: the hold is gone');
+    assert.deepStrictEqual(JSON.parse((await hold()).value).endpoints, urls, 'every endpoint parsed; the switch is still recent');
     assert.deepStrictEqual(await live(key), ['m', 'p', 'q']);
     assert.strictEqual((await removedEvents(key)).length, 0);
 
-    // Retirement works as before once the hold is gone.
+    // Retirement works as before once the switch is a window and an hour old: the row is gone.
     clock += 2 * HOUR;
     show(['p'], '"p3"');
     assert.deepStrictEqual(await again(), ['ok', 'not_modified']);
+    assert.strictEqual(await hold(), null);
     assert.deepStrictEqual(await live(key), ['m', 'p']);
+});
+
+t('switched on a minute after a sampled sighting: the item is not retired before an hour has passed since that sighting', async () => {
+    // The review's arithmetic, in minutes: stamped at 0, seen unchanged at 55 (the stamp stays at 0), switched on at 56 with
+    // an hour's window, a full baseline at 65 that no longer lists the job. A cutoff of 65 - 60 = 5 would retire it ten
+    // minutes after it was last seen.
+    const key = 'jobs-sampled';
+    const hold = async () => (await svc.db.prepare("SELECT value FROM source_state WHERE source_key = ? AND name = 'retire_baseline'").get(key)) || null;
+    const again = async () => {
+        await svc.db.prepare('UPDATE sources SET last_request_at = NULL, not_before = 0 WHERE key = ?').run(key);
+        return (await run(key)).runs.map((r) => r.state);
+    };
+    const m0 = clock;
+    await svc.registry.create(sourceDef({ key, category: 'jobs', endpoints: [`${web.origin}/late.xml`] }), 'test');
+    late = ['j', 'k'];
+    assert.deepStrictEqual(await again(), ['ok']);
+    clock = m0 + 55 * MIN;
+    assert.deepStrictEqual(await again(), ['ok']);
+    assert.ok((await itemsOf(key)).every((i) => Number(i.retrieved_at) === m0), 'seen unchanged at 55: the stamps stay at 0');
+    clock = m0 + 56 * MIN;
+    await svc.registry.patch(key, { retire_after_sec: 3600 }, 'test');
+
+    clock = m0 + 65 * MIN;
+    late = ['k'];
+    assert.deepStrictEqual(await again(), ['ok']);
+    assert.deepStrictEqual(await live(key), ['j', 'k'], 'j was seen ten minutes ago');
+    assert.ok(await hold(), 'the baseline is complete, the allowance stays');
+
+    clock = m0 + 115 * MIN;
+    assert.deepStrictEqual(await again(), ['ok']);
+    assert.deepStrictEqual(await live(key), ['j', 'k'], 'j was seen an hour ago at most');
+    assert.strictEqual((await removedEvents(key)).length, 0);
+
+    clock = m0 + 121 * MIN;
+    assert.deepStrictEqual(await again(), ['ok']);
+    assert.deepStrictEqual(await live(key), ['k'], 'past even the latest sighting the stamp allows: retired');
+    assert.strictEqual((await itemsOf(key)).find((i) => i.identity === 'j').removed_reason, 'gone_from_source');
+
+    clock = m0 + 175 * MIN;
+    assert.deepStrictEqual(await again(), ['ok']);
+    assert.ok(await hold(), 'the cutoff (115) is not yet an hour past the switch (56)');
+    clock = m0 + 176 * MIN;
+    assert.deepStrictEqual(await again(), ['ok']);
+    assert.strictEqual(await hold(), null, 'every stamp from before the switch is now below the earlier cutoff: the row goes');
+});
+
+t('a GitHub search: the baseline needs every query of the plan, and a run GitHub cut short retires nothing', async () => {
+    const key = 'github-retire';
+    const url = 'https://api.github.com/search/repositories?q=stars:%3E10000&sort=stars&order=desc&per_page=100';
+    const hold = async () => {
+        const row = await svc.db.prepare("SELECT value FROM source_state WHERE source_key = ? AND name = 'retire_baseline'").get(key);
+        return row ? JSON.parse(row.value) : null;
+    };
+    const again = async () => {
+        await svc.db.prepare('UPDATE sources SET last_request_at = NULL, not_before = 0 WHERE key = ?').run(key);
+        return (await run(key)).runs.map((r) => r.state);
+    };
+    const repo = (full) => github.repoItem({
+        full_name: full, html_url: `https://github.com/${full}`, description: full, language: 'Go', stargazers_count: 5,
+        created_at: '2026-10-01T00:00:00Z', pushed_at: '2026-10-20T00:00:00Z', owner: { login: full.split('/')[0] },
+    }, 1000);
+    const keys = github.plan(clock).map((q) => q.key);
+    // A stub of the search client (nothing here reaches GitHub): `answered` are the plan's queries this run had answered,
+    // and the repositories it lists are those queries' (a: trending, b: top).
+    const answer = (answered, limited) => async () => {
+        const list = [];
+        if (answered.includes('trending')) list.push(repo('acme/a'));
+        if (answered.includes('top')) list.push(repo('acme/b'));
+        return {
+            items: list, stars: [], next: 0, queries: answered.length, lastStatus: 200, bytes: 1, rawBodyHash: 'h',
+            notBefore: limited ? clock + MIN : 0, limited, answered, plan: keys,
+        };
+    };
+    const original = svc.ingest.github.fetchQueries;
+    try {
+        await svc.registry.create(sourceDef({
+            key, type: 'api', category: 'code',
+            endpoints: [{ url, format: 'json', resolver: 'github', item_kind: 'repository' }],
+        }), 'test');
+        svc.ingest.github.fetchQueries = answer(keys, false);
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b']);
+        await svc.registry.patch(key, { retire_after_sec: 3600 }, 'test');
+
+        // The first query is answered, the next is refused: the run is ok with a's query only. b is still listed by the
+        // top query, which this run never asked, so the endpoint is not parsed in full and b stays.
+        clock += 70 * MIN;
+        svc.ingest.github.fetchQueries = answer(['trending'], true);
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b']);
+        assert.deepStrictEqual(await hold(), { since: clock - 70 * MIN, endpoints: [], queries: { [url]: ['trending'] } });
+
+        // The rest of the plan, answered on the next run: now every query has been, and the baseline is complete.
+        clock += 10 * MIN;
+        svc.ingest.github.fetchQueries = answer(keys.filter((k) => k !== 'trending'), false);
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual((await hold()).endpoints, [url]);
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b']);
+
+        // Hours later, with the switch long past: a run cut short after the trending query retires nothing, b included...
+        clock += 3 * HOUR;
+        svc.ingest.github.fetchQueries = answer(['trending'], true);
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.strictEqual(await hold(), null);
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b'], 'a run GitHub cut short did not see the top query');
+        // ...while a run that asked its share without a refusal retires what was not seen for the window.
+        svc.ingest.github.fetchQueries = answer(['trending'], false);
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual(await live(key), ['acme/a']);
+    } finally {
+        svc.ingest.github.fetchQueries = original;
+    }
 });
 
 t('a hold is written only when the setting is switched on, and a pass that fails everywhere keeps it', async () => {

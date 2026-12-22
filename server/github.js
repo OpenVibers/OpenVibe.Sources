@@ -108,7 +108,8 @@ function createGithub({ config, fetcher, robots, spacer, now = () => Date.now(),
      * One ingestion run's share of the query plan. Starts at the stored cursor, asks at most `budget`
      * questions, and returns the cursor for the next run. A rate limit after some answers keeps those
      * answers and reports when to come back; a rate limit before any is thrown so the run is recorded
-     * as rate_limited, never as an empty success.
+     * as rate_limited, never as an empty success. `answered` names the queries this run had answered and `plan` every
+     * query of the plan, so a caller can tell a share of the plan (or a share cut short by a refusal) from all of it.
      */
     async function fetchQueries({ source, cursor = {}, budget = 8, beforeRequest = null } = {}) {
         const list = github.plan(now());
@@ -122,6 +123,7 @@ function createGithub({ config, fetcher, robots, spacer, now = () => Date.now(),
         const hash = crypto.createHash('sha256');
         let notBefore = 0;
         let limited = null;
+        const answered = [];
         for (let i = 0; i < budget; i++) {
             const index = (start + i) % list.length;
             const query = list[index];
@@ -148,6 +150,7 @@ function createGithub({ config, fetcher, robots, spacer, now = () => Date.now(),
                 if (starsNow != null) stars.set(item.identity, starsNow);
             }
             queries++;
+            if (!answered.includes(query.key)) answered.push(query.key);
             next = (index + 1) % list.length;
         }
         if (!queries && limited) throw limited;
@@ -158,6 +161,8 @@ function createGithub({ config, fetcher, robots, spacer, now = () => Date.now(),
             rawBodyHash: hash.digest('hex'),
             notBefore,
             limited: Boolean(limited),
+            answered,
+            plan: list.map((q) => q.key),
         };
     }
 

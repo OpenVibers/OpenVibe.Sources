@@ -47,7 +47,14 @@ const SEEN_STEP_MS = 60 * 60 * 1000;
  * remove, for good, items that are still listed. So the switch writes `{ since, endpoints: [] }` (server/registry.js), and
  * retirement waits (server/ingest.js) until every endpoint has had a fresh full parse with the setting on (an `ok` run,
  * never a 304: its validators are dropped while it is pending), each one counted as it comes; a failed, rate-limited or
- * partial pass adds only the endpoints it parsed. Then the row is deleted and retirement runs as before.
+ * partial pass adds only the endpoints it parsed. A GitHub endpoint asks a share of its query plan per run, so it counts once
+ * every query of the plan has been answered since the switch (`queries`, by endpoint, across runs); a run the site cut short
+ * keeps the queries it had answered.
+ *
+ * A complete baseline does not make the old stamps exact: an item seen unchanged minutes before the switch can still carry a
+ * stamp up to SEEN_STEP_MS older than that sighting. So retirement then runs with the cutoff a step earlier, and the row is
+ * deleted only when the cutoff itself is a step past `since` (every stamp from before the switch is then below the earlier
+ * cutoff anyway); from there retirement runs as before.
  */
 const RETIRE_BASELINE = 'retire_baseline';
 

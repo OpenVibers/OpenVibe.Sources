@@ -95,6 +95,8 @@ t('one run asks its budget of queries from the stored cursor, keeps the stars an
     assert.strictEqual(out.items.length, 2);
     assert.deepStrictEqual(out.stars.map((s) => s.full_name).sort(), ['codecrafters-io/build-your-own-x', 'sindresorhus/awesome']);
     assert.strictEqual(out.next, 2);
+    assert.deepStrictEqual(out.answered, ['trending', 'week'], 'the share of the plan this run had answered');
+    assert.deepStrictEqual(out.plan, github.plan(Date.parse('2026-11-12T12:00:00Z')).map((q) => q.key));
     const next = await client.fetchQueries({ source: { key: 'github', min_interval_ms: 0 }, cursor: { next: out.next }, budget: 1 });
     assert.strictEqual(next.queries, 1);
     assert.strictEqual(next.next, 3);
@@ -114,6 +116,8 @@ t('a rate-limited answer backs off: the reset time is honoured and a partial bat
     const out = await client.fetchQueries({ source: { key: 'github', min_interval_ms: 0 }, budget: 3 });
     assert.strictEqual(out.queries, 1, 'the batch stopped at the refusal');
     assert.strictEqual(out.limited, true);
+    assert.deepStrictEqual(out.answered, ['trending'], 'only the query answered before the refusal');
+    assert.strictEqual(out.plan.length, 18);
     assert.strictEqual(out.items.length, 2);
     assert.ok(out.notBefore >= Date.parse('2026-11-12T12:00:59Z'), 'the next run waits for GitHub reset');
     assert.ok(!JSON.stringify(out).includes('Authorization'), 'the token never reaches a result');

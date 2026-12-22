@@ -29,8 +29,14 @@ function contentHash(it) {
 /**
  * How far behind the stamp of an unchanged item may be (`retrieved_at`, `last_fetch_run_id`). A search polled every few minutes
  * lists the same repositories again and again: 430,000 one-row updates a day for 35,000 repositories, each a new row version and
- * three index entries. Retention counts in days. A source that retires what it no longer lists, and a crawled page (its items are
- * found by the run that last saw them), need the exact run and keep it.
+ * three index entries. A source that retires what it no longer lists, and a crawled page (its items are found by the run that
+ * last saw them), need the exact run and keep it.
+ *
+ * So `retrieved_at` is a sample, not the last sighting: the item was last seen at some time in
+ * [retrieved_at, retrieved_at + SEEN_STEP_MS). Every reader that ranks or prunes by recency must allow for that step
+ * (server/api/code.js, server/retention.js). The bound holds because the stamp only moves forward: the throttle and the
+ * forward-only check are the UPDATE's own WHERE clause, so two runs that read the same row cannot write an older pair over
+ * a newer one, and the stamp and its run always move together.
  */
 const SEEN_STEP_MS = 60 * 60 * 1000;
 
@@ -47,16 +53,19 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
         update: db.prepare(`UPDATE items SET kind = @kind, canonical_url = @canonical_url, title = @title, summary = @summary, authors = @authors,
             published_at = @published_at, source_updated_at = @source_updated_at, fields = @fields, content_hash = @content_hash,
             raw_body_hash = @raw_body_hash, parser_version = @parser_version, license_note = @license_note, terms_note = @terms_note,
-            retrieved_at = @retrieved_at, revision = revision + 1, last_fetch_run_id = @last_fetch_run_id, change_seq = @change_seq
+            retrieved_at = GREATEST(retrieved_at, @retrieved_at), revision = revision + 1,
+            last_fetch_run_id = CASE WHEN retrieved_at <= @retrieved_at THEN @last_fetch_run_id ELSE last_fetch_run_id END, change_seq = @change_seq
             WHERE id = @id`),
-        seen: db.prepare('UPDATE items SET retrieved_at = ?, last_fetch_run_id = ? WHERE id = ?'),
+        // The stamp and its run move together, forward only, and only when the stored stamp is at or before `floor`
+        // (the sighting itself for a source that needs the exact run, an hour before it for the others).
+        seen: db.prepare('UPDATE items SET retrieved_at = ?, last_fetch_run_id = ? WHERE id = ? AND retrieved_at <= ? AND removed_at IS NULL'),
         remove: db.prepare('UPDATE items SET removed_at = ?, removed_reason = ?, revision = revision + 1, change_seq = ? WHERE id = ?'),
         revision: db.prepare(`INSERT INTO item_revisions (item_id, revision, content_hash, raw_body_hash, parser_version, fetch_run_id, retrieved_at, snapshot)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
         revisions: db.prepare('SELECT * FROM item_revisions WHERE item_id = ? ORDER BY revision'),
         unseen: db.prepare(`SELECT * FROM items WHERE source_key = ? AND removed_at IS NULL AND retrieved_at < ?
             ORDER BY retrieved_at, id LIMIT ?`),
-        seenAgain: db.prepare('UPDATE items SET retrieved_at = ? WHERE source_key = ? AND last_fetch_run_id = ? AND removed_at IS NULL'),
+        seenAgain: db.prepare('UPDATE items SET retrieved_at = ? WHERE source_key = ? AND last_fetch_run_id = ? AND removed_at IS NULL AND retrieved_at < ?'),
         ofRun: db.prepare('SELECT * FROM items WHERE source_key = ? AND last_fetch_run_id = ? AND removed_at IS NULL ORDER BY id LIMIT 500'),
     };
 
@@ -198,8 +207,10 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
                 await indexEvent(source, saved);
                 counts.updated++;
             } else {
-                const exact = source.retire_after_sec || source.crawl;
-                if (exact || Math.abs(ctx.retrievedAt - Number(cur.retrieved_at)) >= SEEN_STEP_MS) await st.seen.run(ctx.retrievedAt, ctx.runId || null, cur.id);
+                const floor = source.retire_after_sec || source.crawl ? ctx.retrievedAt : ctx.retrievedAt - SEEN_STEP_MS;
+                // The row read above may be older than the stored one (stamps only move forward), so skipping here is
+                // safe; the write itself checks the stored stamp again.
+                if (Number(cur.retrieved_at) <= floor) await st.seen.run(ctx.retrievedAt, ctx.runId || null, cur.id, floor);
                 counts.unchanged++;
             }
         }
@@ -261,7 +272,7 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
      */
     async function seenAgain(source, runId, at) {
         if (!runId) return 0;
-        const r = await st.seenAgain.run(at, source.key, runId);
+        const r = await st.seenAgain.run(at, source.key, runId, at);
         return r && r.changes != null ? r.changes : 0;
     }
 
@@ -293,4 +304,4 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
     return { ingest, remove, retireUnseen, retireRun, seenAgain, get, list, view, indexDocument, contentHash };
 }
 
-module.exports = { createItems, contentHash, STAFF_GROUPS };
+module.exports = { createItems, contentHash, STAFF_GROUPS, SEEN_STEP_MS };

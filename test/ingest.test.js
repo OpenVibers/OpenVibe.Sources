@@ -92,6 +92,61 @@ t('an unchanged item is stamped at most once an hour; a source that retires, and
     }
 });
 
+t('a stamp and its run never move backwards: a late run, a late 304, a late changed body', async () => {
+    const at = Date.parse('2026-12-21T10:00:00Z'), minute = 60 * 1000;
+    const parsed = (title = 'Late') => ({ identity: 'late-1', kind: 'article', title, canonical_url: 'https://news.example.org/late' });
+    const stamp = async (key) => {
+        const [row] = await itemsOf(key);
+        return [(Number(row.retrieved_at) - at) / minute, row.last_fetch_run_id, Number(row.revision)];
+    };
+    const see = async (source, runId, after, title) => {
+        await svc.db.tx(() => svc.items.ingest(source, [parsed(title)], { runId, rawBodyHash: null, parserVersion: 'feed@3', retrievedAt: at + after * minute }));
+        return await stamp(source.key);
+    };
+    for (const key of ['late-plain', 'late-retires']) await create(sourceDef({ key, endpoints: [`${web.origin}/feed.xml?${key}`] }));
+    const plain = { key: 'late-plain', category: 'news' };
+    await see(plain, 'run-0', 0);
+    assert.deepStrictEqual(await see(plain, 'run-1', 90), [90, 'run-1', 1]);
+    assert.deepStrictEqual(await see(plain, 'run-old', 10), [90, 'run-1', 1], 'a run an hour older than the stamp does not take it back');
+    const retires = { key: 'late-retires', category: 'news', retire_after_sec: 86400 };
+    await see(retires, 'run-0', 0);
+    assert.deepStrictEqual(await see(retires, 'run-1', 30), [30, 'run-1', 1]);
+    assert.deepStrictEqual(await see(retires, 'run-old', 20), [30, 'run-1', 1], 'an exact source keeps its latest run too');
+    await svc.items.seenAgain(retires, 'run-1', at + 25 * minute);
+    assert.deepStrictEqual(await stamp('late-retires'), [30, 'run-1', 1], 'a late 304 does not take the stamp back');
+    assert.deepStrictEqual(await see(retires, 'run-older', 15, 'Late, edited'), [30, 'run-1', 2], 'a changed body from an older run is a revision; the newer stamp and its run stay');
+});
+
+t('the throttle is decided by the write: a row stamped after it was read is not overwritten with an older pair', async () => {
+    const at = Date.parse('2026-12-21T10:00:00Z'), minute = 60 * 1000;
+    const parsed = { identity: 'race-1', kind: 'article', title: 'Race', canonical_url: 'https://news.example.org/race' };
+    await create(sourceDef({ key: 'race-plain', endpoints: [`${web.origin}/feed.xml?race-plain`] }));
+    const source = { key: 'race-plain', category: 'news' };
+    await svc.db.tx(() => svc.items.ingest(source, [parsed], { runId: 'run-0', rawBodyHash: null, parserVersion: 'feed@3', retrievedAt: at }));
+    // Run X reads the row (stamped at 0) and is due to stamp it at +70; run Y stamps it at +80 between X's read and X's write.
+    const real = svc.db;
+    const racing = new Proxy(real, {
+        get(target, prop) {
+            if (prop !== 'prepare') { const v = target[prop]; return typeof v === 'function' ? v.bind(target) : v; }
+            return (sql) => {
+                const stmt = target.prepare(sql);
+                if (!/^SELECT \* FROM items WHERE source_key = \? AND identity = \?$/.test(sql)) return stmt;
+                return {
+                    get: async (...args) => {
+                        const row = await stmt.get(...args);
+                        await target.prepare("UPDATE items SET retrieved_at = ?, last_fetch_run_id = 'run-Y' WHERE id = ?").run(at + 80 * minute, row.id);
+                        return row;
+                    },
+                };
+            };
+        },
+    });
+    const x = require('../server/items').createItems({ db: racing, emitEvent: async () => {} });
+    await real.tx(() => x.ingest(source, [parsed], { runId: 'run-X', rawBodyHash: null, parserVersion: 'feed@3', retrievedAt: at + 70 * minute }));
+    const [row] = await itemsOf('race-plain');
+    assert.deepStrictEqual([(Number(row.retrieved_at) - at) / minute, row.last_fetch_run_id], [80, 'run-Y']);
+});
+
 t('conditional GET: the stored ETag is sent and a 304 is not_modified with nothing changed', async () => {
     await reset('news-a');
     const before = await itemsOf('news-a');

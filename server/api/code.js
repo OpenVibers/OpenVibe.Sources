@@ -15,10 +15,24 @@ const express = require('express');
 const { http } = require('openvibe-contracts');
 const { CAPS } = require('../auth');
 const github = require('../adapters/github');
+const { SEEN_STEP_MS } = require('../items');
 
 const LISTS = Object.freeze(['trending', 'week', 'month', 'hot', 'new', 'top']);
 const SORTS = Object.freeze(['stars', 'updated', 'best']);
 const DAY = 86400000;
+
+/**
+ * The tracked set: the TRACKED most recently seen repositories. `retrieved_at` of an unchanged item is a sample
+ * at most SEEN_STEP_MS behind its last sighting (server/items.js), so a cut at the TRACKED-th stamp alone would
+ * drop a repository seen minutes ago whose stamp is older than a once-seen one's. Everything stamped within one
+ * step of that edge is kept: what falls below it was last seen before each of the TRACKED rows above the edge.
+ */
+const TRACKED = 5000;
+const TRACKED_SQL = `WITH edge AS (
+        SELECT retrieved_at FROM items WHERE category = 'code' AND removed_at IS NULL ORDER BY retrieved_at DESC OFFSET $1::int LIMIT 1)
+    SELECT * FROM items WHERE category = 'code' AND removed_at IS NULL
+        AND retrieved_at >= COALESCE((SELECT retrieved_at FROM edge) - $2::bigint, retrieved_at)
+    ORDER BY retrieved_at DESC`;
 
 const text = (v, max) => (v == null ? null : String(v).trim().slice(0, max) || null);
 const number = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
@@ -89,7 +103,7 @@ function createCodeRouter({ db, registry, auth, limits, github: client }) {
         const lastDay = t - DAY;
         // Ordering by stars happens in JS: the tracked set is bounded by the source's max_items (3,000) and
         // the gains need the snapshots anyway. A filter narrows it before the sort.
-        const rows = (await db.query("SELECT * FROM items WHERE category = 'code' AND removed_at IS NULL ORDER BY retrieved_at DESC LIMIT 5000")).rows;
+        const rows = (await db.query(TRACKED_SQL, [TRACKED - 1, SEEN_STEP_MS])).rows;
         const filtered = rows.filter((row) => {
             const item = rowItem(row);
             const f = item.fields || {};
@@ -145,4 +159,4 @@ function createCodeRouter({ db, registry, auth, limits, github: client }) {
     return router;
 }
 
-module.exports = { createCodeRouter, LISTS, SORTS };
+module.exports = { createCodeRouter, LISTS, SORTS, TRACKED };

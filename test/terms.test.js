@@ -32,9 +32,10 @@ const NO = '<li>You may not redistribute the data to third parties</li>';
     const sources = { one: entry('one'), two: entry('two'), shut: entry('shut') };
     const pages = { 'https://one.example/terms': page(RULE + NO), 'https://two.example/terms': page(`${RULE}<p>Store it for a day at most, then delete it.</p>`) };
     const asked = [];
-    const fetcher = { async fetchUrl(url) { asked.push(url); if (!pages[url]) return { status: 403, body: Buffer.from('no') }; return { status: 200, body: Buffer.from(pages[url]) }; } };
+    // the real fetcher's contract (server/net/fetcher.js): every response says where it ended
+    const fetcher = { async fetchUrl(url) { asked.push(url); if (!pages[url]) return { status: 403, body: Buffer.from('no'), finalUrl: url }; return { status: 200, body: Buffer.from(pages[url]), finalUrl: url }; } };
     const due = ({ now }) => Object.entries(sources).filter(([, s]) => now - Date.parse(s.checked) > 180 * DAY).map(([id]) => ({ id }));
-    const make = () => createTermsWatch({ db: testdb.db, fetcher, robots: { check: async () => ({ allowed: true }) }, now: () => clock, log, sources, due });
+    const make = () => createTermsWatch({ db: testdb.db, fetcher, robots: { check: async () => ({ allowed: true, policy: 'parsed' }) }, now: () => clock, log, sources, due });
     const watch = make();
     const of = async (id) => (await watch.list()).find((x) => x.id === id);
     try {

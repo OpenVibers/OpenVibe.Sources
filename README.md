@@ -297,7 +297,8 @@ the feed has not shown for that long is removed with reason `gone_from_source`. 
 consumer following `GET /api/v1/items?include_removed=1` learns that the job is gone. A 304 counts as seeing again what
 that endpoint listed at its last good parse (kept per endpoint in `endpoint_items`, as two feeds may list the same job);
 a run the site cut short (a GitHub search refused part way, or answered with `incomplete_results`) or the source's
-`max_items` cut short retires nothing, nor do the 304s after such a parse. A GitHub search asks a share of its query plan per run, so it retires only when
+`max_items` cut short retires nothing, nor do the 304s after such a parse (they still count the jobs that parse listed as
+seen). A GitHub search asks a share of its query plan per run, so it retires only when
 every query of the plan has been answered in full within the window.
 Switched on for a source that had it off, it retires nothing until every endpoint has been parsed again in full (for
 GitHub, every query of its plan answered in full), as its unchanged items were stamped at most once an hour until then; after

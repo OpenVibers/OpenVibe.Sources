@@ -17,6 +17,7 @@
  *   - a 304 refreshes what that endpoint listed, so a job two feeds list is still seen through one feed's 304 after the
  *     other dropped it; a 304 after a parse with no listing retires nothing and the next pass parses in full;
  *   - a parse that max_items cut short (and the 304s after it) retires nothing: the jobs past the cap were not seen;
+ *     such a 304 still refreshes the jobs that parse listed, so a later complete parse that drops one keeps its window;
  *   - the hold stays until a retirement past the allowance has run, so a failed pass does not drop it and a window
  *     widened afterwards still allows for a stamp sampled before the switch.
  */
@@ -49,7 +50,7 @@ const served = (name) => (req) => {
     if (f.etag && req.headers['if-none-match'] === f.etag) return { status: 304 };
     return { headers: { 'Content-Type': 'application/rss+xml', ...(f.etag ? { ETag: f.etag } : {}) }, body: rss(f.listed.map(job)) };
 };
-const FEEDS = ['two-a', 'two-b', 'capped', 'widen'];
+const FEEDS = ['two-a', 'two-b', 'capped', 'capped-known', 'widen'];
 
 const feed = () => rss(listed.map((g) => ({ guid: g, title: `Job ${g}`, link: `https://jobs.example.org/${g}` })));
 const run = async (key) => await svc.ingest.run(key, { trigger: 'manual' });
@@ -554,6 +555,33 @@ t('a parse cut short by max_items retires nothing, nor do the 304s after it: a j
     feeds.capped = { status: 200, listed: ['n'], etag: '"c3"' };
     assert.deepStrictEqual(await runAgain(key), ['ok']);
     assert.deepStrictEqual(await live(key), ['n']);
+});
+
+t('a 304 after a capped parse still refreshes the jobs that parse listed', async () => {
+    // The review's case, in minutes: a with an hour's window, recorded by a capped parse at 0, confirmed by a 304 at 120. Left at
+    // 0, a complete feed that first drops a at 121 retired it one minute after the 304 had confirmed it.
+    const key = 'jobs-capped-known';
+    const m0 = clock;
+    feeds['capped-known'] = { status: 200, listed: ['a', 'z'], etag: '"k1"' };
+    await svc.registry.create(sourceDef({ key, category: 'jobs', endpoints: [`${web.origin}/capped-known.xml`], retire_after_sec: 3600, max_items: 1 }), 'test');
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    assert.deepStrictEqual(await live(key), ['a'], 'z is past the cap');
+
+    clock = m0 + 120 * MIN;
+    assert.deepStrictEqual(await runAgain(key), ['not_modified']);
+    assert.strictEqual(Number((await itemsOf(key)).find((i) => i.identity === 'a').retrieved_at), clock, 'the 304 saw a');
+    assert.deepStrictEqual(await live(key), ['a'], 'a capped 304 retires nothing');
+
+    clock = m0 + 121 * MIN;
+    feeds['capped-known'] = { status: 200, listed: ['z'], etag: '"k2"' };
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    assert.deepStrictEqual(await live(key), ['a', 'z'], 'a was seen a minute ago: within its window');
+    assert.strictEqual((await removedEvents(key)).length, 0);
+
+    // Unseen for the window since that 304, a is retired.
+    clock = m0 + 181 * MIN;
+    assert.deepStrictEqual(await runAgain(key), ['not_modified']);
+    assert.deepStrictEqual(await live(key), ['z']);
 });
 
 t('every adapter that caps a parse says so', async () => {

@@ -21,7 +21,8 @@
  * in which every endpoint answered (ok or 304) and none failed, its items not seen for that long are
  * removed as gone_from_source. A 304 counts as seeing again what the endpoint listed at its last good parse (endpoint_items,
  * per endpoint: two feeds may list the same job); a run the site cut short (a GitHub search refused part way) or the
- * source's max_items cut short did not see everything and retires nothing, nor do the 304s that follow such a parse.
+ * source's max_items cut short did not see everything and retires nothing, nor do the 304s that follow such a parse
+ * (they still refresh what that parse listed).
  * When the setting is switched on for a source that had it off, nothing is retired until every endpoint has been parsed
  * again in full (for GitHub: every query of the plan answered), and then with the hour's sampling allowance until a
  * retirement a window and an hour past the switch has run (RETIRE_BASELINE, server/items.js).
@@ -195,18 +196,20 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         if (res.status === 304) {
             Object.assign(run, { state: 'not_modified' });
             if (source.retire_after_sec) {
-                // The 304 refreshes what the endpoint listed at its last good parse (endpoint_items), and only when that
-                // listing is that parse's and was complete. A parse cut short by max_items did not list everything the feed
-                // shows, so neither does its 304: the run is partial and retires nothing. A last parse with no listing (made
-                // before listings were kept, or while the source did not retire) cannot say what it saw: partial too, and its
-                // validators go, so the next pass parses in full and records one.
+                // The 304 refreshes what the endpoint listed at its last good parse (endpoint_items), when that listing is
+                // that parse's. A parse cut short by max_items did not list everything the feed shows, so neither does its
+                // 304: the run is partial and retires nothing; the jobs that parse did list are still seen, and refreshed, or a
+                // later complete parse that drops one would retire it by a stamp from before this confirmation. A last parse
+                // with no listing (made before listings were kept, or while the source did not retire) cannot say what it
+                // saw: partial too, nothing is refreshed, and its validators go, so the next pass parses in full and records one.
                 const last = await st.lastOk.get(source.key, endpoint.url);
                 const listed = Boolean(last) && validators.members_run_id === last.id;
-                if (!listed || !validators.members_complete) {
-                    if (!listed) await st.dropValidators.run(source.key, endpoint.url);
+                if (!listed) {
+                    await st.dropValidators.run(source.key, endpoint.url);
                     return { run, failed: false, success: true, partial: true };
                 }
                 await items.seenListed(source, endpoint.url, run.finished_at);
+                if (!validators.members_complete) return { run, failed: false, success: true, partial: true };
             }
             return { run, failed: false, success: true };
         }

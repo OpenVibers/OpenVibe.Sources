@@ -652,7 +652,7 @@ in [OpenVibers/OpenVibe.Sites](https://github.com/OpenVibers/OpenVibe.Sites); th
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.490.0
+- openvibe-contracts: v0.491.0
 - openvibe-sdk: v0.239.0
 - openvibe-shared: v4.495.0
 <!-- versions:end -->

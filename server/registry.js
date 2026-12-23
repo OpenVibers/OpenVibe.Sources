@@ -242,6 +242,10 @@ function validateSource(input, { maxItemsCap = 12000 } = {}) {
     return record;
 }
 
+// Overdue after this many of a source's own poll intervals without a success (the default stale_after_sec is the same
+// three, but a source may set its own; overdue does not read it).
+const OVERDUE_POLLS = 3;
+
 function createRegistry({ db, now = () => Date.now(), maxItemsCap = 12000 }) {
     const st = {
         get: db.prepare('SELECT * FROM sources WHERE key = ?'),
@@ -321,6 +325,36 @@ function createRegistry({ db, now = () => Date.now(), maxItemsCap = 12000 }) {
         };
     }
 
+    /**
+     * Overdue: enabled, fetched, and no success for OVERDUE_POLLS of its own poll intervals (counted from its creation when it
+     * never succeeded), whatever stale_after_sec says and whether it fails or not. On 12-23, 25 of 76 enabled sources had
+     * none for over three days and nothing named them: a failing one reads "failing", a missing credential no failure at
+     * all. Kept beside health(), whose shape sources.source@1 fixes. null when not overdue, else why and since when.
+     */
+    function overdue(row) {
+        const t = now();
+        if (!row.enabled || row.type === 'manual') return null;
+        const since = row.last_success_at == null ? row.created_at : row.last_success_at;
+        if (!(t - since > OVERDUE_POLLS * row.poll_interval_sec * 1000)) return null;
+        const h = health(row);
+        let cause;
+        if (row.last_run_at == null) cause = 'never_fetched';
+        else if (row.consecutive_failures > 0) cause = 'failing';
+        else if (row.last_state === 'disabled') cause = 'credential_missing';   // the run stopped before its request
+        else cause = Math.max(row.next_due_at, row.not_before) <= t ? 'due' : 'not_due';
+        return {
+            key: row.key, category: row.category, type: row.type, cause, poll_interval_sec: row.poll_interval_sec,
+            last_success_at: h.last_success_at, last_run_at: h.last_run_at, last_state: h.last_state,
+            consecutive_failures: h.consecutive_failures, next_due_at: h.next_due_at,
+        };
+    }
+
+    /** Every overdue source, the oldest success first (never succeeded first of all). */
+    function overdueAll(rows) {
+        return rows.map(overdue).filter(Boolean)
+            .sort((a, b) => String(a.last_success_at || '').localeCompare(String(b.last_success_at || '')) || a.key.localeCompare(b.key));
+    }
+
     function view(row) {
         return { ...fromRow(row), health: health(row), created_at: new Date(row.created_at).toISOString(), updated_at: new Date(row.updated_at).toISOString() };
     }
@@ -371,7 +405,7 @@ function createRegistry({ db, now = () => Date.now(), maxItemsCap = 12000 }) {
         return true;
     }
 
-    return { get: async (k) => await st.get.get(k), all: async () => await st.all.all(), create, patch, remove, view, fromRow, health };
+    return { get: async (k) => await st.get.get(k), all: async () => await st.all.all(), create, patch, remove, view, fromRow, health, overdue, overdueAll };
 }
 
-module.exports = { createRegistry, validateSource, validateCrawl, RegistryError, TYPES, CATEGORIES };
+module.exports = { createRegistry, validateSource, validateCrawl, RegistryError, TYPES, CATEGORIES, OVERDUE_POLLS };

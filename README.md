@@ -40,8 +40,8 @@ database `ov_sources` on the host's data role (ADR-035; `sudo /opt/openvibe.host
 `GET /api/health` is liveness. `GET /api/ready` (openvibe-shared/ready) is 503 only when the
 database fails; a Network key that has not loaded and a fetcher that is off, stopped or behind (a
 source due for more than 15 minutes) degrade it. It reports source counts by health status, runs in
-flight and the outbox backlog. `GET /metrics` (openvibe-shared/metrics) answers direct loopback
-callers only: golden signals by route template, `sources_sources{status}`, `sources_items{state}`,
+flight, the overdue sources and the outbox backlog. `GET /metrics` (openvibe-shared/metrics) answers direct loopback
+callers only: golden signals by route template, `sources_sources{status}`, `sources_overdue`, `sources_items{state}`,
 the fetch queue (`sources_fetch_due`, `sources_fetch_oldest_wait_seconds`,
 `sources_fetch_in_flight`), `sources_last_fetch_timestamp_seconds` and
 `sources_last_success_timestamp_seconds`.
@@ -138,6 +138,13 @@ exponentially (capped at `SOURCES_MAX_BACKOFF_MS`).
 **Staleness** is computed: a fetched source is stale when its last success (`ok` or
 `not_modified`) is older than `stale_after_sec` (default 3 × the poll interval) or it never
 succeeded. Health status: `healthy | stale | failing | never_fetched | disabled | manual`.
+
+**Overdue** is separate from staleness: an enabled fetched source is overdue when its last success (or, never having
+one, its creation) is older than three of its own poll intervals, whatever its `stale_after_sec` and its status say. Each
+one is named with its cause (`never_fetched`, `failing`, `credential_missing`: its `SOURCES_CRED_*` variable is unset,
+which is not counted as a failure, `due`: its turn came and no run took it, `not_due`) in `overdue` beside `sources` in
+`GET /api/v1/sources` and beside `counts` in `GET /api/v1/health`; `GET /api/ready` names them as `key (cause)` and only
+counts merchant sources (their keys carry the domain), and `/metrics` has `sources_overdue`.
 
 ### Adapters (parser versions recorded on every item)
 

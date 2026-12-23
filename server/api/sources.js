@@ -3,12 +3,12 @@
  * Registry and fetch-run API (service tokens, one capability per route).
  *
  *   sources.source.read
- *     GET  /api/v1/sources                    every source with health and staleness
+ *     GET  /api/v1/sources                    every source with health and staleness, and the overdue ones by cause
  *     GET  /api/v1/sources/:key
  *     GET  /api/v1/sources/:key/runs?before=&limit=   fetch runs, newest first
  *     GET  /api/v1/sources/:key/crawl         a crawl source's frontier: pages by state, due, the latest fetches
  *     GET  /api/v1/runs?state=&source=&after=&limit=  fetch runs across sources, oldest first
- *     GET  /api/v1/health                     status counts and every source that is not healthy
+ *     GET  /api/v1/health                     status counts, every source that is not healthy, the overdue ones by cause
  *   sources.source.manage
  *     POST   /api/v1/sources                  create (disabled unless enabled: true + notes)
  *     PATCH  /api/v1/sources/:key             change fields (enable/disable too)
@@ -50,7 +50,8 @@ function sourcesRouter({ db, registry, ingest, auth, limits, terms = null }) {
     const notFound = (res, req) => http.sendProblem(res, 404, 'sources.not_found', { detail: 'no such source', ctx: req.ov });
 
     router.get('/api/v1/sources', read, async (req, res) => {
-        res.json({ sources: (await registry.all()).map(registry.view) });
+        const rows = await registry.all();
+        res.json({ sources: rows.map(registry.view), overdue: registry.overdueAll(rows) });
     });
 
     router.get('/api/v1/sources/:key', read, async (req, res) => {
@@ -92,10 +93,11 @@ function sourcesRouter({ db, registry, ingest, auth, limits, terms = null }) {
     });
 
     router.get('/api/v1/health', read, async (req, res) => {
-        const views = (await registry.all()).map(r => ({ key: r.key, category: r.category, type: r.type, ...registry.health(r) }));
+        const rows = await registry.all();
+        const views = rows.map(r => ({ key: r.key, category: r.category, type: r.type, ...registry.health(r) }));
         const counts = {};
         for (const v of views) counts[v.status] = (counts[v.status] || 0) + 1;
-        res.json({ counts, attention: views.filter(v => ['failing', 'stale', 'never_fetched'].includes(v.status)) });
+        res.json({ counts, attention: views.filter(v => ['failing', 'stale', 'never_fetched'].includes(v.status)), overdue: registry.overdueAll(rows) });
     });
 
     router.post('/api/v1/sources', manage, async (req, res) => {

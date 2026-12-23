@@ -11,7 +11,8 @@
  *                           source has waited longer than OVERDUE_MS. Without it the API still
  *                           serves what was fetched, but nothing new arrives
  *
- * Gauges: sources by health status, items (current and removed), the queue (due sources, runs in
+ * details.overdue names every enabled source with no success for three of its own poll intervals, with its cause
+ * (merchant sources only counted). Gauges: sources by health status, the overdue count, items (current and removed), the queue (due sources, runs in
  * flight), the time of the last finished fetch and of the last successful one, and the outbox backlog.
  */
 const { createReadiness } = require('openvibe-shared/ready');
@@ -98,15 +99,22 @@ function createSourcesReadiness({ db, config, registry, ingest, scheduler, outbo
         details: async (body) => {
             const dbOk = body.checks.db.status === 'ok';
             let sources = null;
+            let overdue = null;
             if (dbOk) {
                 sources = {};
-                for (const r of await registry.all()) {
+                const rows = await registry.all();
+                for (const r of rows) {
                     const s = registry.health(r).status;
                     sources[s] = (sources[s] || 0) + 1;
                 }
+                // This answer is public: a merchant source's key carries the merchant's domain, so it is counted, not named.
+                const late = registry.overdueAll(rows);
+                const merchant = late.filter((o) => o.key.startsWith('merchant-')).length;
+                overdue = { count: late.length, sources: late.filter((o) => !o.key.startsWith('merchant-')).map((o) => `${o.key} (${o.cause})`), merchant };
             }
             return {
                 sources,
+                overdue,
                 runs_in_flight: ingest.inflight().length,
                 outbox: dbOk ? await outbox.status() : null,
             };
@@ -125,6 +133,10 @@ function registerSourcesGauges(registry, { db, sources, ingest, outbox, now, ter
             for (const r of await sources.all()) { const s = sources.health(r).status; n[s] = (n[s] || 0) + 1; }
             return Object.entries(n).map(([status, value]) => ({ labels: { status }, value }));
         },
+    });
+    registry.gauge({
+        name: 'sources_overdue', help: 'Enabled fetched sources with no success for three of their own poll intervals',
+        collect: async () => sources.overdueAll(await sources.all()).length,
     });
     registry.gauge({
         name: 'sources_items', help: 'Items held, current and removed', labelNames: ['state'],

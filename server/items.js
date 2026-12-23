@@ -71,8 +71,8 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
         update: db.prepare(`UPDATE items SET kind = @kind, canonical_url = @canonical_url, title = @title, summary = @summary, authors = @authors,
             published_at = @published_at, source_updated_at = @source_updated_at, fields = @fields, content_hash = @content_hash,
             raw_body_hash = @raw_body_hash, parser_version = @parser_version, license_note = @license_note, terms_note = @terms_note,
-            retrieved_at = @retrieved_at, revision = revision + 1, last_fetch_run_id = @last_fetch_run_id, change_seq = @change_seq
-            WHERE id = @id AND retrieved_at <= @retrieved_at AND removed_at IS NULL`),
+            retrieved_at = GREATEST(retrieved_at, @retrieved_at), revision = revision + 1, last_fetch_run_id = @last_fetch_run_id, change_seq = @change_seq
+            WHERE id = @id AND removed_at IS NULL AND (retrieved_at <= @retrieved_at OR @entry::int = 1)`),
         // The stamp and its run move together, forward only, and only when the stored stamp is at or before `floor`
         // (the sighting itself for a source that needs the exact run, an hour before it for the others).
         seen: db.prepare('UPDATE items SET retrieved_at = ?, last_fetch_run_id = ? WHERE id = ? AND retrieved_at <= ? AND removed_at IS NULL'),
@@ -220,8 +220,12 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
                 // A body and its evidence (stamp, run, raw body hash, parser) are one write. A run that commits after a newer
                 // one wrote the row (its stamp is older than the stored one, re-checked by the write itself) does not put its
                 // older body under the newer run's evidence, nor the newer body under its own: the row stays as the newer run
-                // left it, and the late body is counted as skipped.
-                const r = await st.update.run({ ...v, id: cur.id, change_seq: await nextSeq(db, 'items') });
+                // left it, and the late body is counted as skipped. A person's entry (a manual item, no run) is not a late
+                // fetch: it is the newest word on the item and is always written (only a removal refuses it), its stamp never
+                // moving back, so an entry that meets a newer stamp (another entry saved meanwhile, a clock set back) is applied
+                // and reported as such rather than dropped as if the item were removed.
+                const entry = ctx.runId ? 0 : 1;
+                const r = await st.update.run({ ...v, id: cur.id, change_seq: await nextSeq(db, 'items'), entry });
                 if (!r || !r.changes) { counts.skipped++; continue; }
                 const saved = await st.byId.get(cur.id);
                 await st.revision.run(saved.id, saved.revision, saved.content_hash, saved.raw_body_hash, saved.parser_version, ctx.runId || null, ctx.retrievedAt, snapshot(saved));

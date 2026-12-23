@@ -136,6 +136,22 @@ t('manual sources: items need an evidence URL; fetches are refused', async () =>
     assert.strictEqual(add.body.item.provenance.parser_version, 'manual@1');
     const again = await api('POST', '/api/v1/sources/staff-coupons/items', { token: ADMIN, body: { title: 'SAVE10', url: 'https://merchant.example/promo', kind: 'coupon', fields: { code: 'SAVE10', expires: null } } });
     assert.strictEqual(again.body.outcome, 'unchanged');
+    // An edit that meets a newer stamp (another edit saved while this one was in flight, or the clock set back) is a
+    // person's newest word, not a late fetch: it is written and reported as updated, and the stamp does not move back.
+    const id = add.body.item.id;
+    const ahead = Date.now() + 120000;
+    await svc.db.prepare('UPDATE items SET retrieved_at = ? WHERE id = ?').run(ahead, id);
+    const late = await api('POST', '/api/v1/sources/staff-coupons/items', { token: ADMIN, body: { title: 'SAVE15', url: 'https://merchant.example/promo', kind: 'coupon', fields: { code: 'SAVE15', expires: null } } });
+    assert.strictEqual(late.status, 200);
+    assert.deepStrictEqual([late.body.outcome, late.body.item.removed, late.body.item.title, late.body.item.fields.code], ['updated', null, 'SAVE15', 'SAVE15'],
+        'an edit of a live item is never reported as a removal, nor dropped');
+    assert.strictEqual(late.body.item.provenance.retrieved_at, new Date(ahead).toISOString(), 'the stamp does not move back');
+    const revs = await api('GET', `/api/v1/items/${id}?revisions=1`, { token: ITEMS_ONLY });
+    assert.deepStrictEqual(revs.body.item.revisions.map(r => [r.revision, r.snapshot.title]), [[1, 'SAVE10'], [2, 'SAVE15']]);
+    // A removed item still refuses an edit, and that is the one case reported as removed.
+    assert.strictEqual((await api('DELETE', `/api/v1/items/${id}`, { token: ADMIN, body: { reason: 'expired' } })).status, 200);
+    const refused = await api('POST', '/api/v1/sources/staff-coupons/items', { token: ADMIN, body: { title: 'SAVE20', url: 'https://merchant.example/promo', kind: 'coupon' } });
+    assert.deepStrictEqual([refused.body.outcome, Boolean(refused.body.item.removed), refused.body.item.title], ['removed', true, 'SAVE15']);
     assert.strictEqual((await api('POST', '/api/v1/sources/feed-a/items', { token: ADMIN, body: { title: 'x', url: 'https://x.example/' } })).status, 409);
 });
 

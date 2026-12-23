@@ -429,7 +429,9 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
     /**
      * A GitHub source: one share of the search plan per run through server/github.js. The cursor is kept
      * in source_state, so a run with no token (10 searches a minute) never tries the whole plan at once.
-     * Star counts go to github_stars in the same transaction as the items and the run row.
+     * Star counts go to github_stars in the same transaction as the items and the run row. The cursor also keeps, per query of
+     * the plan, when it was last answered in full (`answered_at`), so retirement can tell whether every query has been asked
+     * again within its window (fetchEndpoints).
      */
     async function fetchGithubEndpoint(source, endpoint, trigger) {
         const startedAt = now();
@@ -458,6 +460,14 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             http_status: out.lastStatus, bytes: out.bytes, finished_at: now(),
             raw_body_hash: out.rawBodyHash, parser_version: githubAdapter.PARSER_VERSION,
         });
+        const answered = Array.isArray(out.answered) ? out.answered : [];
+        const plan = Array.isArray(out.plan) ? out.plan : [];
+        const was = cursor && cursor.answered_at && typeof cursor.answered_at === 'object' ? cursor.answered_at : {};
+        const answeredAt = {};
+        for (const k of plan) {
+            if (answered.includes(k)) answeredAt[k] = run.finished_at;
+            else if (Number.isFinite(was[k])) answeredAt[k] = was[k];
+        }
         await db.tx(async () => {
             const counts = await items.ingest(source, out.items, {
                 runId: run.id, rawBodyHash: run.raw_body_hash, parserVersion: githubAdapter.PARSER_VERSION, retrievedAt: run.finished_at,
@@ -468,15 +478,16 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             });
             await githubAdapter.recordStars(db, source.key, out.stars, run.finished_at);
             await st.insertRun.run(run);
-            await st.stateSet.run({ k: source.key, n: githubAdapter.STATE_NAME, v: JSON.stringify({ next: out.next, queries: out.queries, at: run.finished_at }), at: run.finished_at });
+            await st.stateSet.run({ k: source.key, n: githubAdapter.STATE_NAME, v: JSON.stringify({ next: out.next, queries: out.queries, at: run.finished_at, answered_at: answeredAt }), at: run.finished_at });
             await st.saveValidators.run({ k: source.key, u: endpoint.url, etag: null, lm: null, status: out.lastStatus, at: run.finished_at });
         });
-        // A run asks a share of the plan, and a refusal can cut that share short: what it lists is the answered queries'
-        // repositories, not everything the endpoint lists. `partial` keeps a cut-short run from releasing retirement, and
-        // `queries` lets the retirement baseline count the plan across runs (fetchEndpoints).
+        // A run asks a share of the plan, and a refusal or an answer GitHub marks incomplete can cut that share short: what it
+        // lists is the answered queries' repositories, not everything the endpoint lists. `partial` keeps such a run from
+        // releasing retirement; `queries` lets the retirement baseline count the plan across runs, and `answered_at` lets
+        // retirement require every query to have been answered in full within the window (fetchEndpoints).
         return {
-            run, failed: false, success: true, recorded: true, notBefore: out.notBefore, partial: Boolean(out.limited),
-            queries: { answered: Array.isArray(out.answered) ? out.answered : [], plan: Array.isArray(out.plan) ? out.plan : [] },
+            run, failed: false, success: true, recorded: true, notBefore: out.notBefore, partial: Boolean(out.limited) || out.incomplete > 0,
+            queries: { answered, plan, answered_at: answeredAt },
         };
     }
 
@@ -699,6 +710,7 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         // An endpoint still to parse is asked without validators, as a 304 would not say what it lists now.
         const hold = retires ? await retireHold(source) : null;
         const holdWas = hold ? JSON.stringify(hold) : null;
+        const coverage = [];        // per GitHub endpoint: its plan and when each query was last answered in full
         if (hold) for (const e of source.endpoints) if (!hold.endpoints.includes(e.url)) await st.dropValidators.run(source.key, e.url);
         for (const endpoint of source.endpoints) {
             let out;
@@ -724,6 +736,7 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             else allAnswered = false;
             if (out.partial) allAnswered = false;   // cut short by the site: it did not list all it shows
             if (hold && out.recorded && out.run.state === 'ok') countParsed(hold, endpoint.url, out);
+            if (out.queries) coverage.push(out.queries);
             if (out.notBefore) notBefore = Math.max(notBefore, out.notBefore);
             if (!out.recorded) await recordNoItems(source, out.run, { countsAsFailure: out.failed, failures });
             runs.push(out.run);
@@ -745,7 +758,12 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
                 if (value !== holdWas) await st.stateSet.run({ k: source.key, n: RETIRE_BASELINE, v: value, at });
             }
         }
-        if (retires && !held && anySuccess && allAnswered && !anyFailure) {
+        // A GitHub run lists only the queries it asked. An item is retired when its stamp is older than the cutoff, so every
+        // query of the plan must have been answered in full at or after the cutoff: a repository one of them still lists
+        // then carries a stamp at least that new. A query last answered before the cutoff (a long pause, a run that asked
+        // only a share) cannot vouch for what it lists, and nothing is retired until it has been asked again.
+        const fresh = coverage.every((q) => q.plan.length > 0 && q.plan.every((k) => Number.isFinite(q.answered_at[k]) && q.answered_at[k] >= cutoff));
+        if (retires && !held && anySuccess && allAnswered && !anyFailure && fresh) {
             try {
                 const retired = await items.retireUnseen(source, cutoff);
                 if (retired) log.log(`[ingest] ${source.key}: retired ${retired} item(s) the feed stopped showing`);

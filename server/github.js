@@ -108,8 +108,10 @@ function createGithub({ config, fetcher, robots, spacer, now = () => Date.now(),
      * One ingestion run's share of the query plan. Starts at the stored cursor, asks at most `budget`
      * questions, and returns the cursor for the next run. A rate limit after some answers keeps those
      * answers and reports when to come back; a rate limit before any is thrown so the run is recorded
-     * as rate_limited, never as an empty success. `answered` names the queries this run had answered and `plan` every
-     * query of the plan, so a caller can tell a share of the plan (or a share cut short by a refusal) from all of it.
+     * as rate_limited, never as an empty success. `answered` names the queries this run had answered in full and `plan`
+     * every query of the plan, so a caller can tell a share of the plan (or a share cut short by a refusal) from all of it.
+     * An answer GitHub marks `incomplete_results` (its search timed out) lists what it found, not all the query matches:
+     * its repositories are kept, but it is not in `answered`, and `incomplete` counts such answers.
      */
     async function fetchQueries({ source, cursor = {}, budget = 8, beforeRequest = null } = {}) {
         const list = github.plan(now());
@@ -124,6 +126,7 @@ function createGithub({ config, fetcher, robots, spacer, now = () => Date.now(),
         let notBefore = 0;
         let limited = null;
         const answered = [];
+        let incomplete = 0;
         for (let i = 0; i < budget; i++) {
             const index = (start + i) % list.length;
             const query = list[index];
@@ -150,7 +153,8 @@ function createGithub({ config, fetcher, robots, spacer, now = () => Date.now(),
                 if (starsNow != null) stars.set(item.identity, starsNow);
             }
             queries++;
-            if (!answered.includes(query.key)) answered.push(query.key);
+            if (parsed.incomplete) incomplete++;
+            else if (!answered.includes(query.key)) answered.push(query.key);
             next = (index + 1) % list.length;
         }
         if (!queries && limited) throw limited;
@@ -162,6 +166,7 @@ function createGithub({ config, fetcher, robots, spacer, now = () => Date.now(),
             notBefore,
             limited: Boolean(limited),
             answered,
+            incomplete,
             plan: list.map((q) => q.key),
         };
     }

@@ -97,6 +97,7 @@ t('one run asks its budget of queries from the stored cursor, keeps the stars an
     assert.strictEqual(out.next, 2);
     assert.deepStrictEqual(out.answered, ['trending', 'week'], 'the share of the plan this run had answered');
     assert.deepStrictEqual(out.plan, github.plan(Date.parse('2026-11-12T12:00:00Z')).map((q) => q.key));
+    assert.strictEqual(out.incomplete, 0);
     const next = await client.fetchQueries({ source: { key: 'github', min_interval_ms: 0 }, cursor: { next: out.next }, budget: 1 });
     assert.strictEqual(next.queries, 1);
     assert.strictEqual(next.next, 3);
@@ -121,6 +122,23 @@ t('a rate-limited answer backs off: the reset time is honoured and a partial bat
     assert.strictEqual(out.items.length, 2);
     assert.ok(out.notBefore >= Date.parse('2026-11-12T12:00:59Z'), 'the next run waits for GitHub reset');
     assert.ok(!JSON.stringify(out).includes('Authorization'), 'the token never reaches a result');
+});
+
+t('an answer marked incomplete_results keeps its repositories but is not counted as answered', async () => {
+    let calls = 0;
+    const client = createGithub({
+        config: CONFIG, robots: allowedRobots, spacer: noSpace, now: () => Date.parse('2026-11-12T12:00:00Z'), log: silent,
+        fetcher: fakeFetcher(async (url) => {
+            calls++;
+            const body = { ...RECORDED, incomplete_results: calls === 2 };
+            return { status: 200, body: Buffer.from(JSON.stringify(body)), headers: { 'content-type': 'application/json' }, bytes: 100, finalUrl: url };
+        }),
+    });
+    const out = await client.fetchQueries({ source: { key: 'github', min_interval_ms: 0 }, budget: 3 });
+    assert.strictEqual(out.queries, 3);
+    assert.strictEqual(out.items.length, 2, 'what an incomplete answer lists is kept');
+    assert.deepStrictEqual(out.answered, ['trending', 'month'], 'the week query timed out at GitHub: it is not answered');
+    assert.strictEqual(out.incomplete, 1);
 });
 
 t('a live search is cached for ten minutes and passes GitHub syntax through unchanged', async () => {

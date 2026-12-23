@@ -48,8 +48,8 @@ const SEEN_STEP_MS = 60 * 60 * 1000;
  * retirement waits (server/ingest.js) until every endpoint has had a fresh full parse with the setting on (an `ok` run,
  * never a 304: its validators are dropped while it is pending), each one counted as it comes; a failed, rate-limited or
  * partial pass adds only the endpoints it parsed. A GitHub endpoint asks a share of its query plan per run, so it counts once
- * every query of the plan has been answered since the switch (`queries`, by endpoint, across runs); a run the site cut short
- * keeps the queries it had answered.
+ * every query of the plan has been answered in full since the switch (`queries`, by endpoint, across runs; an answer GitHub
+ * marks `incomplete_results` does not count); a run the site cut short keeps the queries it had answered.
  *
  * A complete baseline does not make the old stamps exact: an item seen unchanged minutes before the switch can still carry a
  * stamp up to SEEN_STEP_MS older than that sighting. So retirement then runs with the cutoff a step earlier, and the row is

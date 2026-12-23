@@ -11,12 +11,14 @@
  *     nothing until every endpoint has been parsed again in full: not on a 304, not after a partial or failed pass;
  *   - then it keeps that hour on top of the window until the switch is a window and an hour old, so an item seen
  *     unchanged just before the switch is not retired before its window has passed;
- *   - a GitHub search counts as parsed in full only once every query of its plan has been answered, and a run GitHub
- *     cut short retires nothing.
+ *   - a GitHub search counts as parsed in full only once every query of its plan has been answered in full (an answer
+ *     marked incomplete_results is not), a run GitHub cut short or answered incompletely retires nothing, and nothing is
+ *     retired until every query has been answered again within the window.
  */
 const assert = require('assert');
 const { boot, site, sourceDef, rss, suite } = require('./helpers');
 const github = require('../server/adapters/github');
+const { createGithub } = require('../server/github');
 
 const t = suite('retire');
 const HOUR = 3600 * 1000;
@@ -247,10 +249,10 @@ t('a GitHub search: the baseline needs every query of the plan, and a run GitHub
     const keys = github.plan(clock).map((q) => q.key);
     // A stub of the search client (nothing here reaches GitHub): `answered` are the plan's queries this run had answered,
     // and the repositories it lists are those queries' (a: trending, b: top).
-    const answer = (answered, limited) => async () => {
+    const answer = (answered, limited, gone = []) => async () => {
         const list = [];
         if (answered.includes('trending')) list.push(repo('acme/a'));
-        if (answered.includes('top')) list.push(repo('acme/b'));
+        if (answered.includes('top') && !gone.includes('acme/b')) list.push(repo('acme/b'));
         return {
             items: list, stars: [], next: 0, queries: answered.length, lastStatus: 200, bytes: 1, rawBodyHash: 'h',
             notBefore: limited ? clock + MIN : 0, limited, answered, plan: keys,
@@ -288,8 +290,150 @@ t('a GitHub search: the baseline needs every query of the plan, and a run GitHub
         assert.deepStrictEqual(await again(), ['ok']);
         assert.strictEqual(await hold(), null);
         assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b'], 'a run GitHub cut short did not see the top query');
-        // ...while a run that asked its share without a refusal retires what was not seen for the window.
+        // ...and so does a run that asked its share without a refusal: the top query was last answered three hours ago,
+        // before the cutoff, so it cannot say whether b is still listed.
         svc.ingest.github.fetchQueries = answer(['trending'], false);
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b'], 'b was not looked for within the window');
+        // Once every query has been answered again within the window, what none of them lists is retired.
+        clock += MIN;
+        svc.ingest.github.fetchQueries = answer(keys, false, ['acme/b']);
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual(await live(key), ['acme/a']);
+    } finally {
+        svc.ingest.github.fetchQueries = original;
+    }
+});
+
+// The search client itself (server/github.js) answers here, through a stub fetcher: nothing reaches GitHub. `answerOf(url)`
+// gives each query's repositories and its incomplete_results flag.
+function searchClient(answerOf) {
+    const body = (url) => {
+        const { items, incomplete } = answerOf(url);
+        return JSON.stringify({ total_count: items.length, incomplete_results: incomplete, items: items.map((full) => ({
+            full_name: full, html_url: `https://github.com/${full}`, description: full, language: 'Go', stargazers_count: 5,
+            created_at: '2026-10-01T00:00:00Z', pushed_at: '2026-10-20T00:00:00Z', owner: { login: full.split('/')[0] },
+        })) });
+    };
+    const client = createGithub({
+        config: { fetch: { userAgent: 'OpenVibeBot/test' }, items: { summaryMax: 1000 }, secrets: {} },
+        robots: { check: async () => ({ allowed: true, reason: null, crawlDelaySec: 0 }) },
+        spacer: { space: async () => {}, setCrawlDelay() {} },
+        now: () => clock, log: { log() {}, warn() {}, error() {} },
+        fetcher: { fetchUrl: async (url) => ({ status: 200, body: Buffer.from(body(url)), headers: { 'content-type': 'application/json' }, bytes: 10, finalUrl: url }) },
+    });
+    // The whole plan in one run, as with a token (budget 20 of 18).
+    return (args) => client.fetchQueries({ ...args, budget: github.plan(clock).length });
+}
+
+const githubSource = async (key) => {
+    await svc.registry.create(sourceDef({
+        key, type: 'api', category: 'code',
+        endpoints: [{ url: `https://api.github.com/search/repositories?q=stars:%3E10000&k=${key}`, format: 'json', resolver: 'github', item_kind: 'repository' }],
+    }), 'test');
+    return async () => {
+        await svc.db.prepare('UPDATE sources SET last_request_at = NULL, not_before = 0 WHERE key = ?').run(key);
+        return (await run(key)).runs.map((r) => r.state);
+    };
+};
+const baselineOf = async (key) => {
+    const row = await svc.db.prepare("SELECT value FROM source_state WHERE source_key = ? AND name = 'retire_baseline'").get(key);
+    return row ? JSON.parse(row.value) : null;
+};
+
+t('a GitHub answer marked incomplete_results is not a complete answer: no baseline credit, nothing retired that run', async () => {
+    const key = 'github-incomplete';
+    let topListsB = true;
+    let incomplete = false;
+    const original = svc.ingest.github.fetchQueries;
+    svc.ingest.github.fetchQueries = searchClient((url) => {
+        const top = new URL(url).searchParams.get('q') === 'stars:>10000';
+        return { items: top && topListsB ? ['acme/a', 'acme/b'] : ['acme/a'], incomplete };
+    });
+    try {
+        const again = await githubSource(key);
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b']);
+        await svc.registry.patch(key, { retire_after_sec: 3600 }, 'test');
+        const since = clock;
+
+        // Two hours on, GitHub answers all 18 queries with HTTP 200 and incomplete_results: true, and the top answer happens
+        // to leave b out. b may well still be listed: the baseline gets no credit for those answers, and nothing is retired.
+        clock += 2 * HOUR;
+        topListsB = false;
+        incomplete = true;
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b'], 'an incomplete answer does not show b is gone');
+        assert.deepStrictEqual(await baselineOf(key), {
+            since, endpoints: [], queries: { [`https://api.github.com/search/repositories?q=stars:%3E10000&k=${key}`]: [] },
+        }, 'not one of the 18 answers counts');
+
+        // Complete answers complete the baseline, still listing b...
+        clock += MIN;
+        topListsB = true;
+        incomplete = false;
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.strictEqual(await baselineOf(key), null, 'the switch is past its window and an hour');
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b']);
+
+        // ...and with the baseline gone, an incomplete pass that leaves b out still retires nothing, even hours later.
+        clock += 2 * HOUR;
+        topListsB = false;
+        incomplete = true;
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b'], 'no baseline, still an incomplete answer');
+
+        // A complete pass that leaves b out retires it.
+        clock += MIN;
+        incomplete = false;
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual(await live(key), ['acme/a']);
+    } finally {
+        svc.ingest.github.fetchQueries = original;
+    }
+});
+
+t('a GitHub baseline completed after a long pause does not retire what an earlier query listed: it is asked again first', async () => {
+    const key = 'github-pause';
+    let asked = null;           // the query keys the next run answers (null: all of them)
+    let topListsB = true;
+    const keyOf = (url) => github.plan(clock).find((q) => github.queryUrl(q) === url).key;
+    const client = searchClient((url) => ({ items: keyOf(url) === 'top' && topListsB ? ['acme/a', 'acme/b'] : ['acme/a'], incomplete: false }));
+    const original = svc.ingest.github.fetchQueries;
+    // A run that answers only `asked`, a share of the plan: the other answers are dropped, as if never asked.
+    svc.ingest.github.fetchQueries = async (args) => {
+        const out = await client(args);
+        if (!asked) return out;
+        const items = out.items.filter((i) => asked.includes('top') || i.identity !== 'acme/b');
+        return { ...out, items, answered: out.answered.filter((k) => asked.includes(k)) };
+    };
+    try {
+        const again = await githubSource(key);
+        assert.deepStrictEqual(await again(), ['ok']);
+        await svc.registry.patch(key, { retire_after_sec: 3600 }, 'test');
+        const keys = github.plan(clock).map((q) => q.key);
+
+        // Every query but trending is answered five minutes after the switch, b listed by top.
+        clock += 5 * MIN;
+        asked = keys.filter((k) => k !== 'trending');
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual((await baselineOf(key)).queries, { [`https://api.github.com/search/repositories?q=stars:%3E10000&k=${key}`]: asked });
+
+        // Then nothing runs for five hours. The trending query completes the baseline; the top query, which lists b, was last
+        // answered long before the cutoff, so b is not retired on its strength.
+        clock += 5 * HOUR;
+        asked = ['trending'];
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.strictEqual(await baselineOf(key), null, 'the baseline is complete and the switch long past');
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b'], 'b was last looked for five hours ago');
+
+        // The top query asked again: b still listed, it stays; dropped from it, it is retired.
+        clock += MIN;
+        asked = null;
+        assert.deepStrictEqual(await again(), ['ok']);
+        assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b']);
+        clock += 2 * HOUR;
+        topListsB = false;
         assert.deepStrictEqual(await again(), ['ok']);
         assert.deepStrictEqual(await live(key), ['acme/a']);
     } finally {

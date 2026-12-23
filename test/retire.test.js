@@ -13,11 +13,20 @@
  *     unchanged just before the switch is not retired before its window has passed;
  *   - a GitHub search counts as parsed in full only once every query of its plan has been answered in full (an answer
  *     marked incomplete_results is not), a run GitHub cut short or answered incompletely retires nothing, and nothing is
- *     retired until every query has been answered again within the window.
+ *     retired until every query has been answered again within the window;
+ *   - a 304 refreshes what that endpoint listed, so a job two feeds list is still seen through one feed's 304 after the
+ *     other dropped it; a 304 after a parse with no listing retires nothing and the next pass parses in full;
+ *   - a parse that max_items cut short (and the 304s after it) retires nothing: the jobs past the cap were not seen;
+ *   - the hold stays until a retirement past the allowance has run, so a failed pass does not drop it and a window
+ *     widened afterwards still allows for a stamp sampled before the switch.
  */
 const assert = require('assert');
 const { boot, site, sourceDef, rss, suite } = require('./helpers');
 const github = require('../server/adapters/github');
+const feedAdapter = require('../server/adapters/feed');
+const sitemapAdapter = require('../server/adapters/sitemap');
+const jsonldAdapter = require('../server/adapters/jsonld');
+const apiAdapter = require('../server/adapters/api');
 const { createGithub } = require('../server/github');
 
 const t = suite('retire');
@@ -31,6 +40,16 @@ let status;
 let etag;
 let more = { status: 200, listed: ['m'], etag: '"m1"' };
 let late = [];
+// More stub feeds, by name: { status, listed, etag } (no etag: always a full answer).
+const feeds = {};
+const job = (g) => ({ guid: g, title: `Job ${g}`, link: `https://jobs.example.org/${g}` });
+const served = (name) => (req) => {
+    const f = feeds[name];
+    if (f.status !== 200) return { status: f.status, body: 'down' };
+    if (f.etag && req.headers['if-none-match'] === f.etag) return { status: 304 };
+    return { headers: { 'Content-Type': 'application/rss+xml', ...(f.etag ? { ETag: f.etag } : {}) }, body: rss(f.listed.map(job)) };
+};
+const FEEDS = ['two-a', 'two-b', 'capped', 'widen'];
 
 const feed = () => rss(listed.map((g) => ({ guid: g, title: `Job ${g}`, link: `https://jobs.example.org/${g}` })));
 const run = async (key) => await svc.ingest.run(key, { trigger: 'manual' });
@@ -59,6 +78,7 @@ t('boot', async () => {
             headers: { 'Content-Type': 'application/rss+xml' },
             body: rss(late.map((g) => ({ guid: g, title: `Job ${g}`, link: `https://jobs.example.org/${g}` }))),
         }),
+        ...Object.fromEntries(FEEDS.map((n) => [`/${n}.xml`, served(n)])),
     });
 });
 
@@ -288,7 +308,7 @@ t('a GitHub search: the baseline needs every query of the plan, and a run GitHub
         clock += 3 * HOUR;
         svc.ingest.github.fetchQueries = answer(['trending'], true);
         assert.deepStrictEqual(await again(), ['ok']);
-        assert.strictEqual(await hold(), null);
+        assert.deepStrictEqual((await hold()).endpoints, [url], 'no retirement ran: the hold stays until one does');
         assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b'], 'a run GitHub cut short did not see the top query');
         // ...and so does a run that asked its share without a refusal: the top query was last answered three hours ago,
         // before the cutoff, so it cannot say whether b is still listed.
@@ -300,6 +320,7 @@ t('a GitHub search: the baseline needs every query of the plan, and a run GitHub
         svc.ingest.github.fetchQueries = answer(keys, false, ['acme/b']);
         assert.deepStrictEqual(await again(), ['ok']);
         assert.deepStrictEqual(await live(key), ['acme/a']);
+        assert.strictEqual(await hold(), null, 'a retirement past the allowance ran to the end: the hold goes');
     } finally {
         svc.ingest.github.fetchQueries = original;
     }
@@ -424,14 +445,17 @@ t('a GitHub baseline completed after a long pause does not retire what an earlie
         clock += 5 * HOUR;
         asked = ['trending'];
         assert.deepStrictEqual(await again(), ['ok']);
-        assert.strictEqual(await baselineOf(key), null, 'the baseline is complete and the switch long past');
+        assert.deepStrictEqual((await baselineOf(key)).endpoints, [`https://api.github.com/search/repositories?q=stars:%3E10000&k=${key}`],
+            'the baseline is complete; no retirement ran, so the hold stays');
         assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b'], 'b was last looked for five hours ago');
 
-        // The top query asked again: b still listed, it stays; dropped from it, it is retired.
+        // The top query asked again: b still listed, it stays (and the retirement that ran releases the hold); dropped from
+        // it, it is retired.
         clock += MIN;
         asked = null;
         assert.deepStrictEqual(await again(), ['ok']);
         assert.deepStrictEqual(await live(key), ['acme/a', 'acme/b']);
+        assert.strictEqual(await baselineOf(key), null);
         clock += 2 * HOUR;
         topListsB = false;
         assert.deepStrictEqual(await again(), ['ok']);
@@ -456,6 +480,146 @@ t('a hold is written only when the setting is switched on, and a pass that fails
     assert.deepStrictEqual((await run(key)).runs.map((r) => r.state), ['http_error']);
     assert.deepStrictEqual(JSON.parse((await hold()).value).endpoints, []);
     more.status = 200;
+});
+
+const holdOf = async (key) => {
+    const row = await svc.db.prepare("SELECT value FROM source_state WHERE source_key = ? AND name = 'retire_baseline'").get(key);
+    return row ? JSON.parse(row.value) : null;
+};
+const runAgain = async (key) => {
+    await svc.db.prepare('UPDATE sources SET last_request_at = NULL, not_before = 0 WHERE key = ?').run(key);
+    return (await run(key)).runs.map((r) => r.state);
+};
+
+t('two feeds list the same job: a 304 of one still sees it after the other dropped it', async () => {
+    // The review's case: both feeds list j, so j's last run is B's. B drops j, A keeps answering 304. Going by the run, A's
+    // 304 refreshed nothing of j, and j was retired while A still listed it.
+    const key = 'jobs-two';
+    const [a, b] = [`${web.origin}/two-a.xml`, `${web.origin}/two-b.xml`];
+    feeds['two-a'] = { status: 200, listed: ['j', 'a'], etag: '"a1"' };
+    feeds['two-b'] = { status: 200, listed: ['j', 'b'], etag: '"b1"' };
+    await svc.registry.create(sourceDef({ key, category: 'jobs', endpoints: [a, b], retire_after_sec: 3600 }), 'test');
+    assert.deepStrictEqual(await runAgain(key), ['ok', 'ok']);
+    const bRun = (await svc.db.prepare("SELECT id FROM fetch_runs WHERE source_key = ? AND endpoint_url = ? AND state = 'ok'").get(key, b)).id;
+    assert.strictEqual((await itemsOf(key)).find((i) => i.identity === 'j').last_fetch_run_id, bRun, "j's last run is B's");
+
+    clock += 30 * MIN;
+    feeds['two-b'] = { status: 200, listed: ['b'], etag: '"b2"' };
+    assert.deepStrictEqual(await runAgain(key), ['not_modified', 'ok']);
+    clock += 45 * MIN;
+    assert.deepStrictEqual(await runAgain(key), ['not_modified', 'not_modified']);
+    assert.deepStrictEqual(await live(key), ['a', 'b', 'j'], 'A still lists j: its 304 saw it');
+    assert.strictEqual(Number((await itemsOf(key)).find((i) => i.identity === 'j').retrieved_at), clock);
+
+    // A drops j too: once unseen for the window, it is retired.
+    feeds['two-a'] = { status: 200, listed: ['a'], etag: '"a2"' };
+    assert.deepStrictEqual(await runAgain(key), ['ok', 'not_modified']);
+    clock += 61 * MIN;
+    assert.deepStrictEqual(await runAgain(key), ['not_modified', 'not_modified']);
+    assert.deepStrictEqual(await live(key), ['a', 'b']);
+
+    // A 304 after a parse that kept no listing (made before listings were kept) cannot say what it saw: nothing is retired,
+    // and the next pass asks without validators and parses in full.
+    await svc.db.prepare('UPDATE endpoint_state SET members_run_id = NULL WHERE source_key = ? AND url = ?').run(key, b);
+    clock += 2 * HOUR;
+    const before = web.hits('/two-b.xml').length;
+    assert.deepStrictEqual(await runAgain(key), ['not_modified', 'not_modified']);
+    assert.deepStrictEqual(await live(key), ['a', 'b'], 'a 304 with no listing retires nothing');
+    clock += MIN;
+    assert.deepStrictEqual(await runAgain(key), ['not_modified', 'ok']);
+    assert.strictEqual(web.hits('/two-b.xml').slice(before)[1].headers['if-none-match'], undefined);
+    assert.deepStrictEqual(await live(key), ['a', 'b']);
+    assert.deepStrictEqual(await runAgain(key), ['not_modified', 'not_modified'], 'listed again: back to conditional requests');
+});
+
+t('a parse cut short by max_items retires nothing, nor do the 304s after it: a job past the cap was not seen', async () => {
+    const key = 'jobs-capped';
+    feeds.capped = { status: 200, listed: ['j'], etag: '"c1"' };
+    await svc.registry.create(sourceDef({ key, category: 'jobs', endpoints: [`${web.origin}/capped.xml`], retire_after_sec: 3600, max_items: 1 }), 'test');
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+
+    // A new job comes first and j moves to second place, past the cap: the parse does not see j, which is still listed.
+    clock += 10 * MIN;
+    feeds.capped = { status: 200, listed: ['n', 'j'], etag: '"c2"' };
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    clock += 55 * MIN;
+    assert.deepStrictEqual(await runAgain(key), ['not_modified']);
+    clock += 2 * HOUR;
+    assert.deepStrictEqual(await runAgain(key), ['not_modified']);
+    assert.deepStrictEqual(await live(key), ['j', 'n'], 'j is past the cap, not gone');
+    assert.strictEqual((await removedEvents(key)).length, 0);
+
+    // The feed fits the cap again and no longer lists j: a complete parse, and j is retired.
+    clock += MIN;
+    feeds.capped = { status: 200, listed: ['n'], etag: '"c3"' };
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    assert.deepStrictEqual(await live(key), ['n']);
+});
+
+t('every adapter that caps a parse says so', async () => {
+    const two = rss([job('x'), job('y')]);
+    assert.strictEqual(feedAdapter.parse(two, { url: 'https://jobs.example.org/', maxItems: 1 }).truncated, true);
+    assert.strictEqual(feedAdapter.parse(two, { url: 'https://jobs.example.org/', maxItems: 2 }).truncated, undefined);
+    const urlset = '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        + '<url><loc>https://jobs.example.org/x</loc></url><url><loc>https://jobs.example.org/y</loc></url></urlset>';
+    assert.strictEqual(sitemapAdapter.parse(urlset, { url: 'https://jobs.example.org/s.xml', maxItems: 1 }).truncated, true);
+    assert.strictEqual(sitemapAdapter.parse(urlset, { url: 'https://jobs.example.org/s.xml', maxItems: 2 }).truncated, undefined);
+    const page = `<script type="application/ld+json">${JSON.stringify([
+        { '@type': 'NewsArticle', '@id': 'https://jobs.example.org/x', headline: 'X', url: 'https://jobs.example.org/x' },
+        { '@type': 'NewsArticle', '@id': 'https://jobs.example.org/y', headline: 'Y', url: 'https://jobs.example.org/y' },
+    ])}</script>`;
+    assert.strictEqual(jsonldAdapter.parse(page, { url: 'https://jobs.example.org/', maxItems: 2 }).items.length, 2);
+    assert.strictEqual(jsonldAdapter.parse(page, { url: 'https://jobs.example.org/', maxItems: 1 }).truncated, true);
+    assert.strictEqual(jsonldAdapter.parse(page, { url: 'https://jobs.example.org/', maxItems: 2 }).truncated, undefined);
+    const endpoint = { url: 'https://jobs.example.org/api', format: 'json', items_path: 'jobs', item_kind: 'job', fields: { identity: 'id', title: 'title' } };
+    const body = JSON.stringify({ jobs: [{ id: 'x', title: 'X' }, { id: 'y', title: 'Y' }] });
+    assert.strictEqual(apiAdapter.parse(body, { url: endpoint.url, endpoint, maxItems: 2 }).items.length, 2);
+    assert.strictEqual(apiAdapter.parse(body, { url: endpoint.url, endpoint, maxItems: 1 }).truncated, true);
+    assert.strictEqual(apiAdapter.parse(body, { url: endpoint.url, endpoint, maxItems: 2 }).truncated, undefined);
+});
+
+t('a failed pass keeps the hold: a window widened afterwards still allows for a stamp sampled before the switch', async () => {
+    // The review's arithmetic, in minutes: stamped at 0, seen unchanged at 55, switched on at 56 with an hour's window, a full
+    // baseline at 65 without j, a 503 at 176, the window widened to 180 minutes, a good pass at 201. Dropping the hold at the
+    // 503 removed j at 201, 146 minutes after it was last seen.
+    const key = 'jobs-widen';
+    const m0 = clock;
+    feeds.widen = { status: 200, listed: ['j', 'k'], etag: null };
+    await svc.registry.create(sourceDef({ key, category: 'jobs', endpoints: [`${web.origin}/widen.xml`] }), 'test');
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    clock = m0 + 55 * MIN;
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    assert.ok((await itemsOf(key)).every((i) => Number(i.retrieved_at) === m0), 'seen unchanged at 55: the stamps stay at 0');
+    clock = m0 + 56 * MIN;
+    await svc.registry.patch(key, { retire_after_sec: 3600 }, 'test');
+    clock = m0 + 65 * MIN;
+    feeds.widen.listed = ['k'];
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    assert.ok(await holdOf(key));
+
+    clock = m0 + 176 * MIN;
+    feeds.widen.status = 503;
+    assert.deepStrictEqual(await runAgain(key), ['http_error']);
+    assert.ok(await holdOf(key), 'a failed pass retired nothing: the hold stays');
+    feeds.widen.status = 200;
+    await svc.registry.patch(key, { retire_after_sec: 3 * 3600 }, 'test');
+
+    clock = m0 + 201 * MIN;
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    assert.deepStrictEqual(await live(key), ['j', 'k'], 'j was seen 146 minutes ago, inside the 180-minute window');
+    clock = m0 + 236 * MIN;
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    assert.deepStrictEqual(await live(key), ['j', 'k'], 'its stamp (0) allows a sighting as late as 60, 176 minutes ago');
+    clock = m0 + 241 * MIN;
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    assert.deepStrictEqual(await live(key), ['k'], 'past even the latest sighting the stamp allows: retired');
+    assert.ok(await holdOf(key));
+
+    // The cutoff a step past the switch (296 - 180 = 116 = 56 + 60), and the retirement there runs to the end: the row goes.
+    clock = m0 + 296 * MIN;
+    assert.deepStrictEqual(await runAgain(key), ['ok']);
+    assert.strictEqual(await holdOf(key), null);
+    assert.deepStrictEqual(await live(key), ['k']);
 });
 
 t('close', async () => {

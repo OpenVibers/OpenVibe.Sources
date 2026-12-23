@@ -228,14 +228,17 @@ function parse(text, { url, summaryMax = 1000, maxItems = 500 } = {}) {
     const items = [];
     let skipped = bad;
     const seen = new Set();
+    let truncated = false;      // maxItems left items out: the parse does not list everything the page shows
     for (const n of nodes) {
         if (!kindOf(n)) continue;   // Organization, BreadcrumbList… are not items
         const it = toItem(n, url, summaryMax);
+        if (it && !seen.has(it.identity) && items.length >= maxItems) truncated = true;
         if (!it || seen.has(it.identity) || items.length >= maxItems) { skipped++; continue; }
         seen.add(it.identity);
         items.push(it);
     }
-    return { items, skipped, meta: { format: 'jsonld', blocks: blocks.length } };
+    const out = { items, skipped, meta: { format: 'jsonld', blocks: blocks.length } };
+    return truncated ? { ...out, truncated } : out;
 }
 
 module.exports = { parse, PARSER_VERSION, extractBlocks };

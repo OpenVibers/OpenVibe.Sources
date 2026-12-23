@@ -263,6 +263,7 @@ function createRegistry({ db, now = () => Date.now(), maxItemsCap = 12000 }) {
         dropFrontier: db.prepare('DELETE FROM crawl_frontier WHERE source_key = ?'),
         dropState: db.prepare('DELETE FROM source_state WHERE source_key = ?'),
         resetValidators: db.prepare('DELETE FROM endpoint_state WHERE source_key = ?'),
+        dropListed: db.prepare('DELETE FROM endpoint_items WHERE source_key = ?'),
         holdRetirement: db.prepare(`INSERT INTO source_state (source_key, name, value, updated_at) VALUES (?, ?, ?, ?)
             ON CONFLICT (source_key, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`),
     };
@@ -351,7 +352,11 @@ function createRegistry({ db, now = () => Date.now(), maxItemsCap = 12000 }) {
         await st.update.run({ ...next });
         // New endpoint settings must reach the next fetch: the stored ETag/Last-Modified would make it a 304 that parses
         // nothing until the upstream file changes (bls-average-prices' duplicates: last waited on BLS's monthly file).
-        if (next.endpoints !== row.endpoints) await st.resetValidators.run(key);
+        // What each endpoint listed (endpoint_items, for a retiring source's 304s) goes with them: the next parse records it.
+        if (next.endpoints !== row.endpoints) {
+            await st.resetValidators.run(key);
+            await st.dropListed.run(key);
+        }
         return await st.get.get(key);
     }
 

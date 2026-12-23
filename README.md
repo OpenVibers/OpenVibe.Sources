@@ -295,12 +295,14 @@ A source of jobs or listings sets `retire_after_sec` (an hour to a year; null, t
 and datasets should). After a run in which every endpoint answered (`ok` or `not_modified`) and none failed, an item
 the feed has not shown for that long is removed with reason `gone_from_source`. That is a change like any removal, so a
 consumer following `GET /api/v1/items?include_removed=1` learns that the job is gone. A 304 counts as seeing again what
-the endpoint's last good parse saw; a run the site cut short (a GitHub search refused part way, or answered with
-`incomplete_results`) retires nothing. A GitHub search asks a share of its query plan per run, so it retires only when
+that endpoint listed at its last good parse (kept per endpoint in `endpoint_items`, as two feeds may list the same job);
+a run the site cut short (a GitHub search refused part way, or answered with `incomplete_results`) or the source's
+`max_items` cut short retires nothing, nor do the 304s after such a parse. A GitHub search asks a share of its query plan per run, so it retires only when
 every query of the plan has been answered in full within the window.
 Switched on for a source that had it off, it retires nothing until every endpoint has been parsed again in full (for
 GitHub, every query of its plan answered in full), as its unchanged items were stamped at most once an hour until then; after
-that it allows that hour on top of the window until the switch is a window and an hour old. At most 500 items are
+that it allows that hour on top of the window until a retirement a window and an hour past the switch has run (a failed
+or partial pass keeps the allowance, so a window widened later still gets it). At most 500 items are
 retired a run; the rest go on the next. Contract (released in openvibe-contracts v0.12.0):
 [`sources.item@1`](docs/contracts-proposal/).
 

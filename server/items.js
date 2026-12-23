@@ -42,21 +42,26 @@ const SEEN_STEP_MS = 60 * 60 * 1000;
 
 /**
  * The source_state row that holds back retirement after retire_after_sec is switched on for a source that had it off. Until
- * then its unchanged items were stamped at most once an hour, so an item the feed still lists can carry an old stamp and a
- * run older than the endpoint's last good parse, which a 304 (seenAgain) never refreshes. Retiring by those stamps would
+ * then its unchanged items were stamped at most once an hour, so an item the feed still lists can carry an old stamp, and the
+ * endpoint has no listing a 304 could refresh (seenListed). Retiring by those stamps would
  * remove, for good, items that are still listed. So the switch writes `{ since, endpoints: [] }` (server/registry.js), and
  * retirement waits (server/ingest.js) until every endpoint has had a fresh full parse with the setting on (an `ok` run,
  * never a 304: its validators are dropped while it is pending), each one counted as it comes; a failed, rate-limited or
- * partial pass adds only the endpoints it parsed. A GitHub endpoint asks a share of its query plan per run, so it counts once
+ * partial pass adds only the endpoints it parsed (a parse cut short by max_items is not in full). A GitHub endpoint asks a share of its query plan per run, so it counts once
  * every query of the plan has been answered in full since the switch (`queries`, by endpoint, across runs; an answer GitHub
  * marks `incomplete_results` does not count); a run the site cut short keeps the queries it had answered.
  *
  * A complete baseline does not make the old stamps exact: an item seen unchanged minutes before the switch can still carry a
  * stamp up to SEEN_STEP_MS older than that sighting. So retirement then runs with the cutoff a step earlier, and the row is
- * deleted only when the cutoff itself is a step past `since` (every stamp from before the switch is then below the earlier
- * cutoff anyway); from there retirement runs as before.
+ * deleted only after a retirement at a cutoff a step past `since` has run to the end (fewer than RETIRE_BATCH retired): every
+ * live stamp from before the switch was below that cutoff, so none is left, and every stamp still live is exact. A pass that
+ * does not retire (a failure, a partial answer) keeps the row, so a window widened later still gets the allowance for a
+ * sampled stamp that is still there; from there retirement runs as before.
  */
 const RETIRE_BASELINE = 'retire_baseline';
+
+/** At most this many items are retired a run (retireUnseen); a run that retired as many may have left more for the next. */
+const RETIRE_BATCH = 500;
 
 function createItems({ db, emitEvent, now = () => Date.now() }) {
     const st = {
@@ -83,6 +88,12 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
         unseen: db.prepare(`SELECT * FROM items WHERE source_key = ? AND removed_at IS NULL AND retrieved_at < ?
             ORDER BY retrieved_at, id LIMIT ?`),
         seenAgain: db.prepare('UPDATE items SET retrieved_at = ? WHERE source_key = ? AND last_fetch_run_id = ? AND removed_at IS NULL AND retrieved_at < ?'),
+        seenListed: db.prepare(`UPDATE items SET retrieved_at = @at WHERE source_key = @k AND removed_at IS NULL AND retrieved_at < @at
+            AND id IN (SELECT item_id FROM endpoint_items WHERE source_key = @k AND endpoint_url = @u)`),
+        members: db.prepare('SELECT item_id FROM endpoint_items WHERE source_key = ? AND endpoint_url = ?').pluck(),
+        membersDrop: db.prepare('DELETE FROM endpoint_items WHERE source_key = @k AND endpoint_url = @u AND item_id = ANY(@ids::text[])'),
+        membersAdd: db.prepare(`INSERT INTO endpoint_items (source_key, endpoint_url, item_id) SELECT @k, @u, unnest(@ids::text[])
+            ON CONFLICT DO NOTHING`),
         ofRun: db.prepare('SELECT * FROM items WHERE source_key = ? AND last_fetch_run_id = ? AND removed_at IS NULL ORDER BY id LIMIT 500'),
     };
 
@@ -198,7 +209,8 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
 
     /**
      * Apply one successful fetch's parsed items. Must run inside the transaction that also writes
-     * the fetch run row. → { created, updated, unchanged, skipped }
+     * the fetch run row. → { created, updated, unchanged, skipped }. With `ctx.members` (an array), the ids of the live items
+     * the parse listed are added to it (recordListed).
      */
     async function ingest(source, parsedItems, ctx) {
         if (!db.inTransaction()) throw new Error('items.ingest() must run inside the fetch run transaction');
@@ -206,9 +218,11 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
         for (const it of parsedItems) {
             const cur = await st.byIdentity.get(source.key, it.identity);
             const v = values(source, it, ctx);
+            if (ctx.members && cur && !cur.removed_at) ctx.members.push(cur.id);
             if (!cur) {
                 const row = { id: `itm_${ids.ulid(ctx.retrievedAt)}`, source_key: source.key, category: source.category, identity: it.identity, first_seen_at: ctx.retrievedAt, entered_by: ctx.enteredBy || null, change_seq: await nextSeq(db, 'items'), ...v };
                 await st.insert.run(row);
+                if (ctx.members) ctx.members.push(row.id);
                 const saved = await st.byId.get(row.id);
                 await st.revision.run(saved.id, 1, saved.content_hash, saved.raw_body_hash, saved.parser_version, ctx.runId || null, ctx.retrievedAt, snapshot(saved));
                 await itemEvent('sources.item.created', saved);
@@ -269,7 +283,7 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
      * the job or listing is gone. Called after a fetch of the source succeeded; at most `limit` items a run, the rest
      * on the next. Sticky like any removal. → the number retired
      */
-    async function retireUnseen(source, cutoff, { limit = 500 } = {}) {
+    async function retireUnseen(source, cutoff, { limit = RETIRE_BATCH } = {}) {
         return await db.tx(async () => {
             const rows = await st.unseen.all(source.key, cutoff, limit);
             const t = now();
@@ -293,12 +307,35 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
     }
 
     /**
-     * A 304 says the endpoint still lists what its last good parse (`runId`) saw: those items count as seen at `at`, so
-     * retirement does not take them for gone. Only for a source that retires; the others keep the parse's time.
+     * A crawled page's 304 says the page still shows what its last good read (`runId`) saw: those items count as seen at
+     * `at` (server/crawl.js; a page's items are its own). A feed's 304 goes by the endpoint's listing instead (seenListed).
      */
     async function seenAgain(source, runId, at) {
         if (!runId) return 0;
         const r = await st.seenAgain.run(at, source.key, runId, at);
+        return r && r.changes != null ? r.changes : 0;
+    }
+
+    /**
+     * The live items endpoint `url` listed at a good parse (`ids`, from ingest's ctx.members) become its listing in
+     * endpoint_items; only the rows that changed are written. Inside the parse's transaction. An item has one last run, and
+     * two feeds of a source can list the same job: the listing is per endpoint, so a 304 of either still finds it.
+     */
+    async function recordListed(source, url, ids) {
+        const had = new Set(await st.members.all(source.key, url));
+        const listed = new Set(ids);
+        const gone = [...had].filter((id) => !listed.has(id));
+        const added = [...listed].filter((id) => !had.has(id));
+        if (gone.length) await st.membersDrop.run({ k: source.key, u: url, ids: gone });
+        if (added.length) await st.membersAdd.run({ k: source.key, u: url, ids: added });
+    }
+
+    /**
+     * A 304 says endpoint `url` still lists what its last good parse listed (recordListed): those items count as seen at
+     * `at`, so retirement does not take them for gone. Only for a source that retires; the others keep the parse's time.
+     */
+    async function seenListed(source, url, at) {
+        const r = await st.seenListed.run({ at, k: source.key, u: url });
         return r && r.changes != null ? r.changes : 0;
     }
 
@@ -327,7 +364,7 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
         return { items: page.map(view), next_after: page.length ? page[page.length - 1].change_seq : after, more };
     }
 
-    return { ingest, remove, retireUnseen, retireRun, seenAgain, get, list, view, indexDocument, contentHash };
+    return { ingest, remove, retireUnseen, retireRun, seenAgain, recordListed, seenListed, get, list, view, indexDocument, contentHash };
 }
 
-module.exports = { createItems, contentHash, STAFF_GROUPS, SEEN_STEP_MS, RETIRE_BASELINE };
+module.exports = { createItems, contentHash, STAFF_GROUPS, SEEN_STEP_MS, RETIRE_BASELINE, RETIRE_BATCH };

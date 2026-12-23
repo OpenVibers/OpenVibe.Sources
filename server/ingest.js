@@ -19,11 +19,12 @@
  *
  * A source with retire_after_sec (jobs, listings) retires what its feed stopped showing: after a run
  * in which every endpoint answered (ok or 304) and none failed, its items not seen for that long are
- * removed as gone_from_source. A 304 counts as seeing again what the endpoint's last good parse saw; a run the site cut
- * short (a GitHub search refused part way) did not see everything and retires nothing. When the setting is switched on
- * for a source that had it off, nothing is retired until every endpoint has been parsed again in full (for GitHub: every
- * query of the plan answered), and then with the hour's sampling allowance until the switch is a window and an hour old
- * (RETIRE_BASELINE, server/items.js).
+ * removed as gone_from_source. A 304 counts as seeing again what the endpoint listed at its last good parse (endpoint_items,
+ * per endpoint: two feeds may list the same job); a run the site cut short (a GitHub search refused part way) or the
+ * source's max_items cut short did not see everything and retires nothing, nor do the 304s that follow such a parse.
+ * When the setting is switched on for a source that had it off, nothing is retired until every endpoint has been parsed
+ * again in full (for GitHub: every query of the plan answered), and then with the hour's sampling allowance until a
+ * retirement a window and an hour past the switch has run (RETIRE_BASELINE, server/items.js).
  *
  * A crawl source (type crawl) walks its site's frontier instead of a list of endpoints (server/crawl.js): one fetch_runs
  * row per page, a page's own failure stays the page's, and the source fails only when the site does. While pages are
@@ -37,7 +38,7 @@ const githubAdapter = require('./adapters/github');
 const { createGithub } = require('./github');
 const extract = require('./adapters/extract');
 const { createCrawler } = require('./crawl');
-const { RETIRE_BASELINE, SEEN_STEP_MS } = require('./items');
+const { RETIRE_BASELINE, RETIRE_BATCH, SEEN_STEP_MS } = require('./items');
 const { sha256, decodeBody, ParseError } = require('./adapters/util');
 
 const FAILURE_STATES = new Set(['http_error', 'timeout', 'robots_denied', 'parse_error', 'rate_limited']);
@@ -72,6 +73,7 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             ON CONFLICT(source_key, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`),
         stateDrop: db.prepare('DELETE FROM source_state WHERE source_key = ? AND name = ?'),
         dropValidators: db.prepare('UPDATE endpoint_state SET etag = NULL, last_modified = NULL WHERE source_key = ? AND url = ?'),
+        markListed: db.prepare('UPDATE endpoint_state SET members_run_id = @run, members_complete = @complete WHERE source_key = @k AND url = @u'),
         lastOk: db.prepare(`SELECT id FROM fetch_runs WHERE source_key = ? AND endpoint_url = ? AND state = 'ok' ORDER BY rid DESC LIMIT 1`),
         finish: db.prepare(`UPDATE sources SET last_run_at = @at, last_state = @state, consecutive_failures = @failures,
             last_success_at = COALESCE(@success_at, last_success_at), next_due_at = @next_due, not_before = @not_before WHERE key = @key`),
@@ -193,8 +195,18 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         if (res.status === 304) {
             Object.assign(run, { state: 'not_modified' });
             if (source.retire_after_sec) {
+                // The 304 refreshes what the endpoint listed at its last good parse (endpoint_items), and only when that
+                // listing is that parse's and was complete. A parse cut short by max_items did not list everything the feed
+                // shows, so neither does its 304: the run is partial and retires nothing. A last parse with no listing (made
+                // before listings were kept, or while the source did not retire) cannot say what it saw: partial too, and its
+                // validators go, so the next pass parses in full and records one.
                 const last = await st.lastOk.get(source.key, endpoint.url);
-                if (last) await items.seenAgain(source, last.id, run.finished_at);
+                const listed = Boolean(last) && validators.members_run_id === last.id;
+                if (!listed || !validators.members_complete) {
+                    if (!listed) await st.dropValidators.run(source.key, endpoint.url);
+                    return { run, failed: false, success: true, partial: true };
+                }
+                await items.seenListed(source, endpoint.url, run.finished_at);
             }
             return { run, failed: false, success: true };
         }
@@ -226,10 +238,12 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             return { run, failed: true };
         }
 
-        // The only path that touches items: the run row, items, validators and events commit together.
+        // The only path that touches items: the run row, items, validators and events commit together. A source that retires
+        // also keeps what the endpoint listed, for its 304s (endpoint_items).
+        const members = source.retire_after_sec ? [] : null;
         await db.tx(async () => {
             const counts = await items.ingest(source, parsed.items, {
-                runId: run.id, rawBodyHash: run.raw_body_hash, parserVersion: adapter.version, retrievedAt: run.finished_at,
+                runId: run.id, rawBodyHash: run.raw_body_hash, parserVersion: adapter.version, retrievedAt: run.finished_at, members,
             });
             Object.assign(run, {
                 state: 'ok', items_seen: parsed.items.length, items_created: counts.created, items_updated: counts.updated,
@@ -240,8 +254,14 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
                 k: source.key, u: endpoint.url, etag: res.headers.etag || null, lm: res.headers['last-modified'] || null,
                 status: res.status, at: run.finished_at,
             });
+            if (members) {
+                await items.recordListed(source, endpoint.url, members);
+                await st.markListed.run({ run: run.id, complete: !parsed.truncated, k: source.key, u: endpoint.url });
+            }
         });
-        return { run, failed: false, success: true, recorded: true };
+        // A parse the source's max_items cut short did not list everything the endpoint shows: an item past the cap was not
+        // seen, not gone, so the run is partial (no retirement, no baseline credit).
+        return { run, failed: false, success: true, recorded: true, partial: Boolean(parsed.truncated) };
     }
 
     /**
@@ -423,7 +443,8 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             await st.insertRun.run(run);
             await st.saveValidators.run({ k: source.key, u: endpoint.url, etag: null, lm: null, status: lastStatus, at: run.finished_at });
         });
-        return { run, failed: false, success: true, recorded: true };
+        // Cut short by max_items: as for a feed, the comments past the cap were not seen (fetchEndpoint).
+        return { run, failed: false, success: true, recorded: true, partial: Boolean(parsed.truncated) };
     }
 
     /**
@@ -746,17 +767,18 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         const at = now();
         let cutoff = retires ? at - source.retire_after_sec * 1000 : 0;
         let held = false;
+        let release = false;        // the hold goes once a retirement at this cutoff has run to the end
         if (hold) {
             held = !source.endpoints.every((e) => hold.endpoints.includes(e.url));
             // A stamp from before the switch (or from a run that started before it and ended within the hour) is a sample up
-            // to SEEN_STEP_MS behind its sighting. Until the cutoff is a step past the switch, such a stamp can still be inside the window, so the cutoff
-            // keeps the step; after that every such stamp is older than the cutoff less the step anyway, and the row goes.
-            if (!held && cutoff >= hold.since + SEEN_STEP_MS) await st.stateDrop.run(source.key, RETIRE_BASELINE);
-            else {
-                if (!held) cutoff -= SEEN_STEP_MS;
-                const value = JSON.stringify(hold);
-                if (value !== holdWas) await st.stateSet.run({ k: source.key, n: RETIRE_BASELINE, v: value, at });
-            }
+            // to SEEN_STEP_MS behind its sighting. Until the cutoff is a step past the switch, such a stamp can still be inside
+            // the window, so the cutoff keeps the step. After that every such stamp is older than the cutoff less the step,
+            // and a retirement at the cutoff removes them all; only then does the row go. A pass that retires nothing (a
+            // failure, a partial answer) keeps it: such a stamp is still live, and a window widened later still needs the step.
+            if (!held && cutoff >= hold.since + SEEN_STEP_MS) release = true;
+            else if (!held) cutoff -= SEEN_STEP_MS;
+            const value = JSON.stringify(hold);
+            if (value !== holdWas) await st.stateSet.run({ k: source.key, n: RETIRE_BASELINE, v: value, at });
         }
         // A GitHub run lists only the queries it asked. An item is retired when its stamp is older than the cutoff, so every
         // query of the plan must have been answered in full at or after the cutoff: a repository one of them still lists
@@ -765,8 +787,9 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         const fresh = coverage.every((q) => q.plan.length > 0 && q.plan.every((k) => Number.isFinite(q.answered_at[k]) && q.answered_at[k] >= cutoff));
         if (retires && !held && anySuccess && allAnswered && !anyFailure && fresh) {
             try {
-                const retired = await items.retireUnseen(source, cutoff);
+                const retired = await items.retireUnseen(source, cutoff, { limit: RETIRE_BATCH });
                 if (retired) log.log(`[ingest] ${source.key}: retired ${retired} item(s) the feed stopped showing`);
+                if (release && retired < RETIRE_BATCH) await st.stateDrop.run(source.key, RETIRE_BASELINE);
             } catch (err) {
                 log.error(`[ingest] ${source.key}: retiring unseen items failed: ${err.stack || err}`);
             }

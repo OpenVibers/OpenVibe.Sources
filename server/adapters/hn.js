@@ -91,8 +91,9 @@ async function resolve({ endpoint = {}, getJson, maxItems = 500, summaryMax = 10
     const kids = Array.isArray(story.kids) ? story.kids : [];
     const items = [];
     let skipped = 0;
+    let truncated = false;      // maxItems left comments unread: the run does not list everything the story shows
     for (const id of kids) {
-        if (items.length >= maxItems) { skipped += 1; continue; }
+        if (items.length >= maxItems) { skipped += 1; truncated = true; continue; }
         const comment = await json(new URL(`item/${id}.json`, root).toString());
         if (!comment || comment.deleted || comment.dead || typeof comment.text !== 'string') { skipped++; continue; }
         const text = htmlToText(comment.text);
@@ -111,7 +112,7 @@ async function resolve({ endpoint = {}, getJson, maxItems = 500, summaryMax = 10
         });
     }
     return {
-        items, skipped,
+        items, skipped, ...(truncated ? { truncated } : {}),
         meta: { format: 'json', filtered: 0, story_id: String(story.id), story_title: story.title, story_url: storyUrl, comments: kids.length },
     };
 }

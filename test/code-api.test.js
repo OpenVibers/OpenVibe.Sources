@@ -95,6 +95,31 @@ t('the live search passes q and language through, fills the gains, and answers 4
     assert.strictEqual(limited.body.code, 'sources.rate_limited');
 });
 
+t('a repository seen again within the hour stays in the tracked set although its stamp is older than the edge', async () => {
+    const { TRACKED } = require('../server/api/code');
+    const { SEEN_STEP_MS } = require('../server/items');
+    const source = await svc.registry.get('github');
+    const minute = 60000, t0 = NOW - 3 * 3600000;
+    const see = async (repoJson, at) => await svc.db.tx(() => svc.items.ingest(source, [github.repoItem(repoJson, 1000)], {
+        runId: `run-${at}`, rawBodyHash: null, parserVersion: github.PARSER_VERSION, retrievedAt: at,
+    }));
+    const seenAgain = repo('gamma/seen-again', { stars: 50, language: 'Go', created: new Date(NOW - 40 * DAY).toISOString() });
+    const gone = repo('delta/gone', { stars: 60, language: 'Go', created: new Date(NOW - 40 * DAY).toISOString() });
+    await see(gone, t0 - SEEN_STEP_MS - minute);
+    await see(seenAgain, t0);
+    // TRACKED repositories seen once, half an hour after gamma's stamp: with acme and beta (stamped now) they fill the cut.
+    await svc.db.query(`INSERT INTO items (id, source_key, category, identity, kind, title, content_hash, parser_version, first_seen_at, retrieved_at, change_seq)
+        SELECT 'itm_filler_' || n, 'github', 'code', 'filler/' || n, 'repository', 'filler/' || n, 'hash', 'test@1', $1::bigint, $1::bigint, 1000000 + n
+        FROM generate_series(1, $2::int) AS n`, [t0 + 30 * minute, TRACKED]);
+    // gamma is seen again 59 minutes after its stamp: unchanged, so not stamped, though seen after every filler.
+    assert.strictEqual((await see(seenAgain, t0 + 59 * minute)).unchanged, 1);
+    assert.strictEqual(Number((await svc.db.query("SELECT retrieved_at FROM items WHERE identity = 'gamma/seen-again'")).rows[0].retrieved_at), t0);
+    const top = await request(svc.base, 'GET', '/api/v1/code/repos?list=top&topic=ai&limit=100', { token: ITEMS });
+    assert.strictEqual(top.status, 200);
+    assert.deepStrictEqual(top.body.items.map((x) => x.full_name), ['acme/hot', 'gamma/seen-again'], 'seen within the step: kept; last seen before the edge: still cut');
+    await svc.db.query("DELETE FROM items WHERE source_key = 'github' AND identity NOT IN ('acme/hot', 'beta/steady')");
+});
+
 t('stop', async () => { await svc.stop(); });
 
 t.run();

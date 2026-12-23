@@ -53,6 +53,7 @@
  * check lives in test/retention.test.js instead, so the pin bump PR fails CI and names the rule to
  * add while production keeps serving in the meantime.
  */
+const { SEEN_STEP_MS } = require('./items');
 const CATEGORY_CONTRACT = require('openvibe-contracts/contracts/sources/category.v1.json');
 /** The categories `sources.category@1` names: the contract this table implements. */
 const CATEGORY_KEYS = Object.freeze([...CATEGORY_CONTRACT.properties.key.enum]);
@@ -85,8 +86,10 @@ const RULES = Object.freeze({
 /** The age expression shared by the prune statements: last current, not first seen. */
 const AGE_SQL = 'CASE WHEN removed_at IS NULL THEN retrieved_at ELSE removed_at END';
 /** The same age as a predicate the two partial indexes (migration 0010) can serve: live rows by
- *  retrieved_at, removed rows by removed_at. */
-const OLDER_THAN_SQL = '((removed_at IS NULL AND retrieved_at < $2) OR (removed_at IS NOT NULL AND removed_at < $2))';
+ *  retrieved_at, removed rows by removed_at. An unchanged live item's retrieved_at is a sample up to
+ *  SEEN_STEP_MS behind its last sighting (server/items.js), so a live row goes only when even the latest
+ *  sighting it allows is past the window ($4 = the cutoff less that step); a removal is stamped exactly. */
+const OLDER_THAN_SQL = '((removed_at IS NULL AND retrieved_at < $4) OR (removed_at IS NOT NULL AND removed_at < $2))';
 
 function createRetention({ db, rules = RULES, now = () => Date.now(), log = console, batchSize = BATCH_SIZE, maxBatches = MAX_BATCHES } = {}) {
     if (!db || typeof db.prepare !== 'function' || typeof db.tx !== 'function') throw new TypeError('retention: an openvibe-sdk/db handle is required');
@@ -111,7 +114,7 @@ function createRetention({ db, rules = RULES, now = () => Date.now(), log = cons
                     SELECT rid, row_number() OVER (PARTITION BY source_key, identity ORDER BY retrieved_at DESC, rid DESC) AS rn
                     FROM items WHERE category = $1
                 ) ranked WHERE rn > 1 ORDER BY rid LIMIT $2`, params: (limit) => [category, limit] }
-            : { sql: `SELECT rid FROM items WHERE category = $1 AND ${OLDER_THAN_SQL} ORDER BY rid LIMIT $3`, params: (limit) => [category, cutoff, limit] };
+            : { sql: `SELECT rid FROM items WHERE category = $1 AND ${OLDER_THAN_SQL} ORDER BY rid LIMIT $3`, params: (limit) => [category, cutoff, limit, cutoff - SEEN_STEP_MS] };
         for (let batch = 0; batch < maxBatches; batch++) {
             const out = await pruneBatch(select.sql, select.params(batchSize));
             counts.batches++;

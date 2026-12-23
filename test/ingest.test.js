@@ -72,6 +72,133 @@ t('a good fetch creates items with full provenance and an ok run', async () => {
     assert.ok(web.hits('/robots.txt')[0].at <= feedReq.at);
 });
 
+t('an unchanged item is stamped at most once an hour; a source that retires, and a crawled one, keep the exact run', async () => {
+    const parsed = { identity: 'seen-1', kind: 'article', title: 'Seen', canonical_url: 'https://news.example.org/seen' };
+    const at = Date.parse('2026-12-21T10:00:00Z'), minute = 60 * 1000;
+    const plain = { key: 'seen-plain', category: 'news' };
+    const see = async (source, runId, after) => {
+        const counts = await svc.db.tx(() => svc.items.ingest(source, [parsed], { runId, rawBodyHash: null, parserVersion: 'feed@3', retrievedAt: at + after * minute }));
+        const [row] = await itemsOf(source.key);
+        return [counts.unchanged, (Number(row.retrieved_at) - at) / minute, row.last_fetch_run_id, Number(row.revision)];
+    };
+    for (const key of ['seen-plain', 'seen-retires', 'seen-crawl']) await create(sourceDef({ key, endpoints: [`${web.origin}/feed.xml?${key}`] }));
+    await see(plain, 'run-0', 0);
+    assert.deepStrictEqual(await see(plain, 'run-1', 5), [1, 0, 'run-0', 1], 'five minutes later: counted, not written');
+    assert.deepStrictEqual(await see(plain, 'run-2', 59), [1, 0, 'run-0', 1]);
+    assert.deepStrictEqual(await see(plain, 'run-3', 60), [1, 60, 'run-3', 1], 'an hour later: stamp and run move together');
+    for (const source of [{ key: 'seen-retires', category: 'news', retire_after_sec: 86400 }, { key: 'seen-crawl', category: 'news', crawl: { sitemaps: true } }]) {
+        await see(source, 'run-0', 0);
+        assert.deepStrictEqual(await see(source, 'run-1', 5), [1, 5, 'run-1', 1], source.key);
+    }
+});
+
+t('a stamp and its run never move backwards: a late run, a late 304, a late changed body', async () => {
+    const at = Date.parse('2026-12-21T10:00:00Z'), minute = 60 * 1000;
+    const parsed = (title = 'Late') => ({ identity: 'late-1', kind: 'article', title, canonical_url: 'https://news.example.org/late' });
+    const stamp = async (key) => {
+        const [row] = await itemsOf(key);
+        return [(Number(row.retrieved_at) - at) / minute, row.last_fetch_run_id, Number(row.revision)];
+    };
+    const see = async (source, runId, after, title) => {
+        await svc.db.tx(() => svc.items.ingest(source, [parsed(title)], { runId, rawBodyHash: null, parserVersion: 'feed@3', retrievedAt: at + after * minute }));
+        return await stamp(source.key);
+    };
+    for (const key of ['late-plain', 'late-retires']) await create(sourceDef({ key, endpoints: [`${web.origin}/feed.xml?${key}`] }));
+    const plain = { key: 'late-plain', category: 'news' };
+    await see(plain, 'run-0', 0);
+    assert.deepStrictEqual(await see(plain, 'run-1', 90), [90, 'run-1', 1]);
+    assert.deepStrictEqual(await see(plain, 'run-old', 10), [90, 'run-1', 1], 'a run an hour older than the stamp does not take it back');
+    const retires = { key: 'late-retires', category: 'news', retire_after_sec: 86400 };
+    await see(retires, 'run-0', 0);
+    assert.deepStrictEqual(await see(retires, 'run-1', 30), [30, 'run-1', 1]);
+    assert.deepStrictEqual(await see(retires, 'run-old', 20), [30, 'run-1', 1], 'an exact source keeps its latest run too');
+    await svc.items.seenAgain(retires, 'run-1', at + 25 * minute);
+    assert.deepStrictEqual(await stamp('late-retires'), [30, 'run-1', 1], 'a late 304 does not take the stamp back');
+    assert.deepStrictEqual(await see(retires, 'run-older', 15, 'Late, edited'), [30, 'run-1', 1], 'a changed body from an older run does not replace the newer one');
+});
+
+t('a changed body and its evidence are one write: a late body never shows under a newer run, nor a newer body under a late run', async () => {
+    const at = Date.parse('2026-12-21T10:00:00Z'), minute = 60 * 1000;
+    const parsed = (title) => ({ identity: 'pair-1', kind: 'article', title, canonical_url: 'https://news.example.org/pair' });
+    const row = async (key) => {
+        const [r] = await itemsOf(key);
+        return { title: r.title, at: (Number(r.retrieved_at) - at) / minute, run: r.last_fetch_run_id, raw: r.raw_body_hash, revision: Number(r.revision) };
+    };
+    const see = (items, source, title, runId, after) => svc.db.tx(() => items.ingest(source, [parsed(title)], {
+        runId, rawBodyHash: `body-of-${runId}`, parserVersion: 'feed@3', retrievedAt: at + after * minute,
+    }));
+    const revisions = async (key) => (await svc.db.prepare('SELECT r.revision, r.fetch_run_id, r.snapshot FROM item_revisions r JOIN items i ON i.id = r.item_id WHERE i.source_key = ? ORDER BY r.revision').all(key))
+        .map((r) => [Number(r.revision), r.fetch_run_id, JSON.parse(r.snapshot).title]);
+
+    for (const key of ['pair-plain', 'pair-retires', 'pair-race']) await create(sourceDef({ key, endpoints: [`${web.origin}/feed.xml?${key}`] }));
+    for (const source of [{ key: 'pair-plain', category: 'news' }, { key: 'pair-retires', category: 'news', retire_after_sec: 86400 }]) {
+        await see(svc.items, source, 'First', 'run-0', 0);
+        await see(svc.items, source, 'Newer', 'run-new', 30);
+        const counts = await see(svc.items, source, 'Older', 'run-late', 15);
+        assert.deepStrictEqual([counts.updated, counts.skipped], [0, 1], source.key);
+        assert.deepStrictEqual(await row(source.key), { title: 'Newer', at: 30, run: 'run-new', raw: 'body-of-run-new', revision: 2 }, `${source.key}: the newer body keeps its own evidence`);
+        assert.deepStrictEqual(await revisions(source.key), [[1, 'run-0', 'First'], [2, 'run-new', 'Newer']], `${source.key}: no revision pairs a late body with anything`);
+        await see(svc.items, source, 'Newest', 'run-next', 31);
+        assert.deepStrictEqual(await row(source.key), { title: 'Newest', at: 31, run: 'run-next', raw: 'body-of-run-next', revision: 3 }, `${source.key}: a newer body still moves forward`);
+    }
+
+    // The write decides, not the read: run Y writes a newer body (+80) between run X's read and X's write of its body (+70).
+    const source = { key: 'pair-race', category: 'news' };
+    await see(svc.items, source, 'First', 'run-0', 0);
+    const real = svc.db;
+    const racing = new Proxy(real, {
+        get(target, prop) {
+            if (prop !== 'prepare') { const v = target[prop]; return typeof v === 'function' ? v.bind(target) : v; }
+            return (sql) => {
+                const stmt = target.prepare(sql);
+                if (!/^SELECT \* FROM items WHERE source_key = \? AND identity = \?$/.test(sql)) return stmt;
+                return {
+                    get: async (...args) => {
+                        const r = await stmt.get(...args);
+                        await target.prepare(`UPDATE items SET title = 'Y', raw_body_hash = 'body-of-run-Y', retrieved_at = ?, last_fetch_run_id = 'run-Y',
+                            revision = revision + 1 WHERE id = ?`).run(at + 80 * minute, r.id);
+                        return r;
+                    },
+                };
+            };
+        },
+    });
+    const x = require('../server/items').createItems({ db: racing, emitEvent: async () => {} });
+    const counts = await see(x, source, 'X', 'run-X', 70);
+    assert.deepStrictEqual([counts.updated, counts.skipped], [0, 1]);
+    assert.deepStrictEqual(await row('pair-race'), { title: 'Y', at: 80, run: 'run-Y', raw: 'body-of-run-Y', revision: 2 });
+});
+
+t('the throttle is decided by the write: a row stamped after it was read is not overwritten with an older pair', async () => {
+    const at = Date.parse('2026-12-21T10:00:00Z'), minute = 60 * 1000;
+    const parsed = { identity: 'race-1', kind: 'article', title: 'Race', canonical_url: 'https://news.example.org/race' };
+    await create(sourceDef({ key: 'race-plain', endpoints: [`${web.origin}/feed.xml?race-plain`] }));
+    const source = { key: 'race-plain', category: 'news' };
+    await svc.db.tx(() => svc.items.ingest(source, [parsed], { runId: 'run-0', rawBodyHash: null, parserVersion: 'feed@3', retrievedAt: at }));
+    // Run X reads the row (stamped at 0) and is due to stamp it at +70; run Y stamps it at +80 between X's read and X's write.
+    const real = svc.db;
+    const racing = new Proxy(real, {
+        get(target, prop) {
+            if (prop !== 'prepare') { const v = target[prop]; return typeof v === 'function' ? v.bind(target) : v; }
+            return (sql) => {
+                const stmt = target.prepare(sql);
+                if (!/^SELECT \* FROM items WHERE source_key = \? AND identity = \?$/.test(sql)) return stmt;
+                return {
+                    get: async (...args) => {
+                        const row = await stmt.get(...args);
+                        await target.prepare("UPDATE items SET retrieved_at = ?, last_fetch_run_id = 'run-Y' WHERE id = ?").run(at + 80 * minute, row.id);
+                        return row;
+                    },
+                };
+            };
+        },
+    });
+    const x = require('../server/items').createItems({ db: racing, emitEvent: async () => {} });
+    await real.tx(() => x.ingest(source, [parsed], { runId: 'run-X', rawBodyHash: null, parserVersion: 'feed@3', retrievedAt: at + 70 * minute }));
+    const [row] = await itemsOf('race-plain');
+    assert.deepStrictEqual([(Number(row.retrieved_at) - at) / minute, row.last_fetch_run_id], [80, 'run-Y']);
+});
+
 t('conditional GET: the stored ETag is sent and a 304 is not_modified with nothing changed', async () => {
     await reset('news-a');
     const before = await itemsOf('news-a');

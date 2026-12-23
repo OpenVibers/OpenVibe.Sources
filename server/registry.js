@@ -12,6 +12,7 @@
  */
 const { checkApiMapping } = require('./adapters');
 const extract = require('./adapters/extract');
+const { RETIRE_BASELINE } = require('./items');
 
 const TYPES = ['rss', 'atom', 'sitemap', 'jsonld', 'api', 'bulk', 'crawl', 'manual'];
 // The categories are sources.source@1's (openvibe-contracts), read from the schema so the two never drift: housing, food
@@ -262,6 +263,9 @@ function createRegistry({ db, now = () => Date.now(), maxItemsCap = 12000 }) {
         dropFrontier: db.prepare('DELETE FROM crawl_frontier WHERE source_key = ?'),
         dropState: db.prepare('DELETE FROM source_state WHERE source_key = ?'),
         resetValidators: db.prepare('DELETE FROM endpoint_state WHERE source_key = ?'),
+        dropListed: db.prepare('DELETE FROM endpoint_items WHERE source_key = ?'),
+        holdRetirement: db.prepare(`INSERT INTO source_state (source_key, name, value, updated_at) VALUES (?, ?, ?, ?)
+            ON CONFLICT (source_key, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`),
     };
 
     function toRow(rec, by) {
@@ -338,10 +342,21 @@ function createRegistry({ db, now = () => Date.now(), maxItemsCap = 12000 }) {
         const merged = { ...fromRow(row), ...(changes || {}), key };
         const rec = validateSource(merged, { maxItemsCap });
         const next = toRow(rec, by);
+        // Retirement switched on: the source's unchanged items were stamped at most once an hour until now, so nothing is
+        // retired before every endpoint has been parsed again in full (RETIRE_BASELINE, server/items.js). Written before the
+        // setting itself, so no run can see the setting without the hold.
+        if (row.retire_after_sec == null && rec.retire_after_sec != null) {
+            const t = now();
+            await st.holdRetirement.run(key, RETIRE_BASELINE, JSON.stringify({ since: t, endpoints: [] }), t);
+        }
         await st.update.run({ ...next });
         // New endpoint settings must reach the next fetch: the stored ETag/Last-Modified would make it a 304 that parses
         // nothing until the upstream file changes (bls-average-prices' duplicates: last waited on BLS's monthly file).
-        if (next.endpoints !== row.endpoints) await st.resetValidators.run(key);
+        // What each endpoint listed (endpoint_items, for a retiring source's 304s) goes with them: the next parse records it.
+        if (next.endpoints !== row.endpoints) {
+            await st.resetValidators.run(key);
+            await st.dropListed.run(key);
+        }
         return await st.get.get(key);
     }
 

@@ -45,6 +45,7 @@ t('walks user → newest story → top-level kids; one job per comment, no reply
         ['hn-203', 'job', 'https://news.ycombinator.com/item?id=203'],
     ], 'the deleted and dead comments are not job posts');
     assert.strictEqual(out.skipped, 2);
+    assert.strictEqual(out.truncated, undefined, 'every comment was read');
     assert.deepStrictEqual(asked, [
         'https://hacker-news.firebaseio.com/v0/user/whoishiring.json',
         'https://hacker-news.firebaseio.com/v0/item/101.json',
@@ -96,6 +97,7 @@ t('the row limit stops at maxItems without fetching the rest', async () => {
     const { asked, getJson } = recorded();
     const out = await resolve({ endpoint, getJson, maxItems: 1, summaryMax: 1000 });
     assert.strictEqual(out.items.length, 1);
+    assert.strictEqual(out.truncated, true, 'cut short: a retiring source must not take the rest for gone');
     assert.deepStrictEqual(asked.filter((u) => u.includes('/item/')), [
         'https://hacker-news.firebaseio.com/v0/item/101.json',
         'https://hacker-news.firebaseio.com/v0/item/201.json',

@@ -505,18 +505,20 @@ function parse(text, { url, endpoint = {}, summaryMax = 1000, maxItems = 500 } =
     let filtered = 0;
     const seen = new Map();   // identity → its index in items
     const keepLast = endpoint.duplicates === 'last';
+    let truncated = false;      // maxItems left records out: the parse does not list everything the response shows
     for (const { key, index, value: rec } of records) {
         if (!rec || typeof rec !== 'object' || (shape === 'map' && Array.isArray(rec))) { skipped++; continue; }
         if (conditions.length && !conditions.every((c) => matchesWhere(body, rec, key, c))) { filtered++; continue; }
         const item = mapRecord(body, rec, key, index, endpoint, url, summaryMax);
         const again = item && seen.has(item.identity);
         if (!item || (again && !keepLast)) { skipped++; continue; }
-        if (!again && items.length >= maxItems) { skipped++; continue; }
+        if (!again && items.length >= maxItems) { skipped++; truncated = true; continue; }
         if (again) skipped++;   // the earlier record it replaces
         if (again) items[seen.get(item.identity)] = item;
         else { seen.set(item.identity, items.length); items.push(item); }
     }
-    return { items, skipped, meta: { format, filtered } };
+    const out = { items, skipped, meta: { format, filtered } };
+    return truncated ? { ...out, truncated } : out;
 }
 
 module.exports = { parse, mapRecord, PARSER_VERSION, checkMapping };

@@ -15,7 +15,9 @@ function parse(text, { url, maxItems = 500 } = {}) {
     const items = [];
     let skipped = 0;
     const seen = new Set();
+    let truncated = false;      // maxItems left entries out: the parse does not list everything the file shows
     const push = (it) => {
+        if (it && !seen.has(it.identity) && items.length >= maxItems) truncated = true;
         if (!it || seen.has(it.identity) || items.length >= maxItems) { skipped++; return; }
         seen.add(it.identity);
         items.push(it);
@@ -41,7 +43,7 @@ function parse(text, { url, maxItems = 500 } = {}) {
                 },
             });
         }
-        return { items, skipped, meta: { format: 'urlset' } };
+        return { items, skipped, ...(truncated ? { truncated } : {}), meta: { format: 'urlset' } };
     }
     if (doc.sitemapindex) {
         for (const s of asArray(doc.sitemapindex.sitemap)) {
@@ -52,7 +54,7 @@ function parse(text, { url, maxItems = 500 } = {}) {
                 published_at: null, updated_at: toIsoDate(pick(s, 'lastmod')), fields: {},
             });
         }
-        return { items, skipped, meta: { format: 'sitemapindex', base: url } };
+        return { items, skipped, ...(truncated ? { truncated } : {}), meta: { format: 'sitemapindex', base: url } };
     }
     throw new ParseError('not a sitemap (<urlset> or <sitemapindex>)');
 }

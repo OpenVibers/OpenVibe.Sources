@@ -14,6 +14,7 @@ const { validate } = require('openvibe-contracts');
 const { createRetention, RULES, CATEGORY_KEYS, DAY } = require('../server/retention');
 const { createJobs } = require('../server/jobs');
 const { CATEGORIES } = require('../server/registry');
+const { SEEN_STEP_MS } = require('../server/items');
 
 const NOW = Date.parse('2026-11-05T12:00:00Z');
 const silent = { log() {}, warn() {}, error() {} };
@@ -91,6 +92,19 @@ const revisions = async (id) => Number(await db.value('SELECT count(*) FROM item
         assert.strictEqual(second.revisions, 0);
         assert.deepStrictEqual(second.categories, {});
         assert.deepStrictEqual(await ids(), ['deals-new', 'news-new-live', 'news-old-removed-recently']);
+
+        // An unchanged item is stamped at most once an hour (server/items.js), so a live stamp may be up to that step
+        // behind the last sighting: a repository stamped 30 days and 50 minutes ago may have been seen 30 days less
+        // 9 minutes ago and is inside the window; one stamped more than a step before the cutoff is not.
+        const MINUTE = 60_000;
+        assert.strictEqual(SEEN_STEP_MS, 60 * MINUTE);
+        await item({ id: 'code-sampled-in-window', category: 'code', retrieved: NOW - 30 * DAY - 50 * MINUTE });
+        await item({ id: 'code-past-the-step', category: 'code', retrieved: NOW - 30 * DAY - SEEN_STEP_MS - MINUTE });
+        await item({ id: 'code-removed-at-cutoff', category: 'code', retrieved: NOW - 2 * DAY, removed: NOW - 30 * DAY - MINUTE });
+        const sampled = await retention.runOnce();
+        assert.deepStrictEqual(sampled.categories, { code: 2 });
+        assert.deepStrictEqual(await ids("WHERE category = 'code'"), ['code-sampled-in-window'], 'a removal is stamped exactly and ages from removed_at');
+        assert.strictEqual(await revisions('code-sampled-in-window'), 1, 'its revisions stay with it');
 
         // Batched: small statements delete the backlog over several batches.
         for (let i = 0; i < 5; i++) await item({ id: `games-old-${i}`, category: 'games', retrieved: NOW - 15 * DAY });

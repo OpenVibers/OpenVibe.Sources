@@ -124,7 +124,10 @@ function atomEntry(e, base, summaryMax) {
     };
 }
 
-/** parse(text, { url, summaryMax, maxItems }) → { items, skipped, meta } or throws ParseError. */
+/**
+ * parse(text, { url, summaryMax, maxItems }) → { items, skipped, meta } or throws ParseError; `truncated: true` when maxItems
+ * left entries unread (the parse then does not list everything the feed shows).
+ */
 function parse(text, { url, summaryMax = 1000, maxItems = 500 } = {}) {
     const doc = parseXml(text);
     let raw = [];
@@ -152,14 +155,15 @@ function parse(text, { url, summaryMax = 1000, maxItems = 500 } = {}) {
     const items = [];
     let skipped = 0;
     const seen = new Set();
+    let truncated = false;
     for (const r of raw) {
-        if (items.length >= maxItems) { skipped++; continue; }
+        if (items.length >= maxItems) { skipped++; truncated = true; continue; }
         const it = r && typeof r === 'object' ? make(r) : null;
         if (!it || seen.has(it.identity)) { skipped++; continue; }
         seen.add(it.identity);
         items.push(it);
     }
-    return { items, skipped, meta };
+    return truncated ? { items, skipped, meta, truncated } : { items, skipped, meta };
 }
 
 module.exports = { parse, PARSER_VERSION };

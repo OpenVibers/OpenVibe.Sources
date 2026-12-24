@@ -89,4 +89,17 @@ t('the review sources read GetAppReviews: the signals of each review, never its 
     }
 });
 
+// api.steampowered.com/robots.txt is "User-Agent: * / Disallow: /" (2026-12-23): every review run since the 12-05 move was
+// robots_denied, 248 in a row in production. The fetcher reads robots.txt on every origin, so a note that none applies was
+// wrong; the seeds say why they are off and stay off, and nothing works around the refusal (ADR 0007).
+t('the review sources record that api.steampowered.com refuses every path, and stay off', () => {
+    for (const s of seeds.filter((x) => x.key.startsWith('steam-reviews-'))) {
+        const rec = validateSource(s);
+        assert.strictEqual(rec.enabled, false, s.key);
+        assert.match(rec.robots_note, /Disallow: \/ \(checked 2026-12-23\)/, s.key);
+        assert.ok(!/no robots\.txt applies/.test(rec.robots_note), `${s.key}: robots.txt applies to the Web API host`);
+        assert.match(rec.terms_note, /Switched off 2026-12-23/, s.key);
+    }
+});
+
 t.run();

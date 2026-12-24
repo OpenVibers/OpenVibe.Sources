@@ -38,13 +38,17 @@ function statedOffer(it) {
 
 /**
  * A deal feed's own labels (feed@3): DealNews states each deal's category (<dealnews:category>, kept in
- * fields.categories when the item has no RSS <category>) and whether its editors picked it (<dealnews:staffPick>,
- * fields.staff_pick true or false; absent when not stated).
+ * fields.categories when the item has no RSS <category>) and whether its editors picked it, fields.staff_pick true
+ * or false (absent when not stated). Its feed named that <dealnews:staffPick> until about 2026-12-09 and
+ * <dealnews:curatorPick> since; the new name wins when an item states both.
  */
+const PICK_ELEMENTS = ['dealnews:curatorPick', 'dealnews:staffPick'];
 function statedPick(it) {
-    const raw = toText(it['dealnews:staffPick'], 10);
-    if (raw === 'true') return { staff_pick: true };
-    if (raw === 'false') return { staff_pick: false };
+    for (const name of PICK_ELEMENTS) {
+        const raw = String(toText(it[name], 10) || '').toLowerCase();
+        if (raw === 'true') return { staff_pick: true };
+        if (raw === 'false') return { staff_pick: false };
+    }
     return null;
 }
 

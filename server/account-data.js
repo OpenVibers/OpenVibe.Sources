@@ -2,7 +2,7 @@
 /**
  * Account export and deletion → Sources (ADR-033; openvibe-sdk/account-data).
  *
- * Sources keeps the outside web's records: registries, items, fetch runs and robots policies. None of them names a
+ * Sources keeps the outside web's records: registries, items, fetch runs and robots policies. Their content names no
  * Network person; a source is keyed by its host and the item by its URL.
  *
  * The one row that does is the merchant opt-in (merchant_sources): the signed-in merchant's own claim, with the
@@ -10,12 +10,19 @@
  * the source it created stops being fetched, because the permission it rests on is gone. The note goes too: it holds
  * the person's name in free text, which a kept row may not (ADR-033).
  *
- * So a person's export part carries their merchant claims (never the challenge token) and their deletion confirms
- * what it erased. Telemetry samples that name a person are covered by the SDK itself (telemetry.json, then subject NULL).
+ * A source row also names the person who last created or changed it (sources.updated_by: the merchant whose claim
+ * created it, or the principal acting on the sources API). The export lists those sources; the deletion keeps the
+ * source and clears the column, so no kept row names them.
+ *
+ * So a person's export part carries their merchant claims (never the challenge token) and the sources they last
+ * changed, and their deletion confirms what it erased. Telemetry samples that name a person are covered by the SDK itself (telemetry.json, then subject NULL).
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
 
-const TABLES = [];
+// The sources a person last created or changed: the row is the network's registry and stays; only their subject goes.
+const TABLES = [
+    { table: 'sources', subject: 'updated_by', file: 'sources-updated.json', columns: ['key', 'name', 'category', 'type', 'created_at', 'updated_at'], order: 'updated_at', erase: { anonymize: {} } },
+];
 
 // The merchant's own claim. The challenge token is never exported; their name and subject are in Network's part.
 const CLAIM_COLUMNS = ['id', 'store_name', 'domain', 'method', 'listing_url', 'listing_kind', 'meta_url', 'status', 'source_key',

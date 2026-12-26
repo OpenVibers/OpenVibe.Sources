@@ -1,9 +1,10 @@
 'use strict';
 /**
  * ADR-033: Sources' part of an account export and deletion. Sources holds no person's rows (a source is keyed by its
- * host, an item by its URL), so the part is empty and a deletion confirms nothing erased; the one exception is the
- * merchant opt-in, which is the merchant's own claim and goes with their account. The guard still runs, so a later
- * table with a person column fails here until it is answered for.
+ * host, an item by its URL), so the part is empty and a deletion confirms nothing erased; the exceptions are the
+ * merchant opt-in, which is the merchant's own claim and goes with their account, and who last changed a source
+ * (sources.updated_by), which is exported and cleared. The guard still runs, so a later table with a person column
+ * fails here until it is answered for.
  */
 const assert = require('assert');
 const { uncovered } = require('openvibe-sdk/account-data');
@@ -50,6 +51,23 @@ const B = 'usr_01JZ0000000000000000000BBB';
         assert.strictEqual(Number(await d.db.value('SELECT count(*)::int FROM merchant_sources WHERE owner_sub = $1', [B])), 1, 'Bo\'s claim stays');
         assert.strictEqual(Number(await d.db.value('SELECT enabled::int FROM sources WHERE key = $1', ['merchant-ada-ada'])), 0, 'the source it created stops being fetched');
         assert.ok(!String(await d.db.value('SELECT terms_note FROM sources WHERE key = $1', ['merchant-ada-ada'])).includes(A), 'the note no longer names them');
-        console.log('  ✓ empty part, empty erase, the merchant claim, and the guard');
+
+        // Who last changed a source (sources.updated_by: the merchant's subject when their claim created it, or the
+        // principal on the sources API): exported, then cleared on deletion while the source itself stays.
+        for (const [key, by] of [['changed-by-ada', A], ['changed-by-bo', B]]) {
+            await d.db.exec(`INSERT INTO sources (key, name, type, category, endpoints, terms_note, min_interval_ms, poll_interval_sec, stale_after_sec, max_items, enabled, review_required, sensitivity, default_indexability, created_at, updated_at, updated_by)
+                VALUES ($1, 'a feed', 'rss', 'news', '[]', 'checked', 60, 900, 86400, 100, 1, 0, 'none', 'noindex', 1, 2, $2)`, [key, by]);
+        }
+        const changed = await accountData.exportPart(A);
+        const updated = changed.files.find((f) => f.name === 'sources-updated.json');
+        assert.ok(updated, 'the sources they last changed are in the part');
+        assert.deepStrictEqual(updated.content.map((r) => r.key), ['changed-by-ada'], 'only their own, never Bo\'s');
+        assert.ok(!JSON.stringify(updated).includes('endpoints'), 'the listed columns only');
+        const cleared = await accountData.erase([A]);
+        assert.strictEqual(cleared.retained.tombstones, 1, 'the source stays, without them');
+        assert.strictEqual(Number(await d.db.value('SELECT count(*)::int FROM sources WHERE updated_by = $1', [A])), 0, 'no kept source names them');
+        assert.strictEqual(Number(await d.db.value("SELECT count(*)::int FROM sources WHERE key = 'changed-by-ada'")), 1, 'the source itself is kept');
+        assert.strictEqual(await d.db.value("SELECT updated_by FROM sources WHERE key = 'changed-by-bo'"), B, 'Bo\'s stays');
+        console.log('  ✓ empty part, empty erase, the merchant claim, who changed a source, and the guard');
     } finally { await d.close(); }
 })();

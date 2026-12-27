@@ -86,9 +86,9 @@ const NO = '<li>You may not redistribute the data to third parties</li>';
         const real = createTermsWatch({ db: testdb.db, fetcher, now: () => clock, log });
         assert.deepStrictEqual((await real.list()).map((x) => x.id), Object.keys(rights.SOURCES));
         const jobs = createJobs({ db: testdb.db, now: () => clock, log, terms: { fetcher, sources, due } });
-        assert.deepStrictEqual(Object.keys(jobs.all), ['retention', 'terms']);
+        assert.deepStrictEqual(Object.keys(jobs.all), ['retention', 'itemTotals', 'terms']);
         assert.strictEqual(typeof (await jobs.runOnce('terms')).same, 'number');
-        assert.deepStrictEqual(Object.keys(createJobs({ db: testdb.db, log }).all), ['retention'], 'without a fetcher there is nothing to watch with');
+        assert.deepStrictEqual(Object.keys(createJobs({ db: testdb.db, log }).all), ['retention', 'itemTotals'], 'without a fetcher there is nothing to watch with');
         console.log('terms: ok');
     } finally { await testdb.close(); }
     process.exit(0);

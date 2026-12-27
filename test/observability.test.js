@@ -32,6 +32,16 @@ t('boot (worker off) and fetch one feed of three items by hand', async () => {
     assert.deepStrictEqual(f.body.runs.map(r => [r.state, r.items.created]), [['ok', 3]]);
 });
 
+t('before the daily baseline, readiness reports unknown and metrics emit no item samples', async () => {
+    const ready = await request(svc.base, 'GET', '/api/ready');
+    assert.strictEqual(ready.body.items, null, 'a drill/test boot must not count all items');
+    const metrics = await get(svc.base, '/metrics');
+    assert.ok(!/sources_items\{/.test(metrics.body), 'unknown is not zero');
+    await svc.jobs.runOnce('itemTotals');
+    const counted = await request(svc.base, 'GET', '/api/ready');
+    assert.deepStrictEqual(counted.body.items, { current: 3, removed: 0 });
+});
+
 t('/api/ready: db is the only required check; a worker that is off degrades it (still 200)', async () => {
     const r = await request(svc.base, 'GET', '/api/ready');
     assert.strictEqual(r.status, 200, r.text);
@@ -93,6 +103,7 @@ t('a broken database makes the service unready (503); /metrics still answers', a
     assert.strictEqual(r.body.ready, false);
     assert.ok(r.body.failed.includes('db'), r.text);
     assert.strictEqual(r.body.sources, null);
+    assert.strictEqual(r.body.items, null);
     const m = await get(svc.base, '/metrics');
     assert.strictEqual(m.status, 200);
     assert.ok(!/sources_items\{/.test(m.body), 'a gauge that cannot be read is left out, not invented');
@@ -107,6 +118,8 @@ t('worker on: ready; a fetch queue that falls behind, or a stopped worker, degra
     let r = await request(svc.base, 'GET', '/api/ready');
     assert.strictEqual(r.body.status, 'ready', r.text);
     assert.strictEqual(r.body.checks.fetcher.detail.running, true);
+    assert.equal(r.body.items, null, 'worker-on test boot also starts with no baseline');
+    assert.equal(await svc.db.value('SELECT counted_at FROM item_totals'), null);
     await request(svc.base, 'POST', '/api/v1/sources', { token: ADMIN, body: sourceDef({ key: 'feed-late', endpoints: [`${web.origin}/feed.xml`] }) });
     r = await request(svc.base, 'GET', '/api/ready');
     assert.strictEqual(r.body.status, 'ready', 'a source that just became due is not late');

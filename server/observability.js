@@ -17,29 +17,10 @@
  */
 const { createReadiness } = require('openvibe-shared/ready');
 const { jwksStatus } = require('openvibe-sdk/auth');
+const { readItemTotals } = require('./item-totals');
 
 const OVERDUE_MS = 15 * 60 * 1000;
 const STATUSES = ['healthy', 'stale', 'failing', 'never_fetched', 'disabled', 'manual'];
-
-/**
- * A read kept for keepMs and shared by callers at the same moment. The item count walks every item (47 ms, asked on each
- * scrape and readiness probe: 151k calls and 118 minutes of database time from 09-28 to 11-02). A 30 s keep was shorter
- * than the ~38 s between scrapes, so on 2026-11-08 it still ran 2,111 times (213 ms mean, 463 ms cold): 120 s in
- * production, every call elsewhere (tests read their own writes).
- */
-const COUNTS_MS = process.env.NODE_ENV === 'production' ? 120_000 : 0;
-function kept(read, keepMs = COUNTS_MS, now = () => Date.now()) {
-    if (!(keepMs > 0)) return read;
-    let hold = null;
-    return () => {
-        const t = now();
-        if (hold && (hold.pending || t - hold.at < keepMs)) return hold.pending || Promise.resolve(hold.value);
-        const pending = Promise.resolve().then(read);
-        hold = { at: t, pending };
-        return pending.then((value) => { if (hold && hold.pending === pending) hold = { at: t, value }; return value; },
-            (err) => { if (hold && hold.pending === pending) hold = null; throw err; });
-    };
-}
 
 function readers(db, { startedAt }) {
     // A source waits from when it became due, when it was last changed (a new or re-enabled source
@@ -48,7 +29,6 @@ function readers(db, { startedAt }) {
         WHERE enabled = 1 AND type != 'manual' AND next_due_at <= @now AND not_before <= @now`);
     const lastRun = db.prepare('SELECT finished_at FROM fetch_runs ORDER BY rid DESC LIMIT 1');
     const lastSuccess = db.prepare('SELECT MAX(last_success_at) AS t FROM sources');
-    const items = db.prepare('SELECT COUNT(*) AS n, COUNT(removed_at) AS removed FROM items');
     return {
         /** Enabled fetched sources whose turn has come, and how long the oldest has waited. */
         async queue(t) {
@@ -57,7 +37,7 @@ function readers(db, { startedAt }) {
         },
         lastFetchAt: async () => { const r = await lastRun.get(); return r ? r.finished_at : null; },
         lastSuccessAt: async () => (await lastSuccess.get()).t,
-        items: kept(async () => { const r = await items.get(); return { current: r.n - r.removed, removed: r.removed }; }),
+        items: () => readItemTotals(db),
     };
 }
 
@@ -114,6 +94,7 @@ function createSourcesReadiness({ db, config, registry, ingest, scheduler, outbo
             }
             return {
                 sources,
+                items: dbOk ? await read.items() : null,
                 overdue,
                 runs_in_flight: ingest.inflight().length,
                 outbox: dbOk ? await outbox.status() : null,
@@ -140,7 +121,7 @@ function registerSourcesGauges(registry, { db, sources, ingest, outbox, now, ter
     });
     registry.gauge({
         name: 'sources_items', help: 'Items held, current and removed', labelNames: ['state'],
-        collect: async () => Object.entries(await read.items()).map(([state, value]) => ({ labels: { state }, value })),
+        collect: async () => Object.entries((await read.items()) || {}).map(([state, value]) => ({ labels: { state }, value })),
     });
     registry.gauge({ name: 'sources_fetch_due', help: 'Enabled sources whose next fetch is due now (the fetch queue)', collect: async () => (await read.queue(now())).due });
     registry.gauge({ name: 'sources_fetch_oldest_wait_seconds', help: 'How long the longest-waiting due source has waited', collect: async () => (await read.queue(now())).oldest_wait_ms / 1000 });
@@ -158,4 +139,4 @@ function registerSourcesGauges(registry, { db, sources, ingest, outbox, now, ter
     registry.gauge({ name: 'sources_outbox_pending', help: 'Events waiting in the outbox', collect: async () => (await outbox.status()).pending });
 }
 
-module.exports = { createSourcesReadiness, registerSourcesGauges, OVERDUE_MS, kept };
+module.exports = { createSourcesReadiness, registerSourcesGauges, OVERDUE_MS };

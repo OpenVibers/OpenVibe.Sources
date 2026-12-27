@@ -63,7 +63,7 @@ async function start({ config, db: givenDb = null, now = () => Date.now(), fetch
     });
     const ingest = createIngest({ db, config, registry, items, robots, fetcher, spacer, emitEvent, now, log, outbox });
     const scheduler = createScheduler({ db, ingest, config, now, log });
-    const jobs = createJobs({ db, now, log, terms: { fetcher, robots } });
+    const jobs = createJobs({ db, now, log, terms: { fetcher, robots }, autoItemTotals: config.nodeEnv !== 'test' && !givenDb });
     const keys = jwksClient(config.jwksUrl, { fetch: fetchImpl, log });
     const auth = createAuth({ config, log, jwks: keys });
     const merchant = createMerchant({ db, config, registry, fetcher, resolver: merchantResolver, now, log });

@@ -2,17 +2,19 @@
 /**
  * The repo's scheduled jobs, in one place: each is a small object with runOnce/start/stop, and this
  * helper arms them (the scheduler in server/scheduler.js is the ingestion worker, not a job). Today
- * there are two: item retention (server/jobs/retention.js) and the terms watch (server/terms.js, when it is given
+ * there are three: item totals, item retention (server/jobs/retention.js) and the terms watch (server/terms.js, when it is given
  * the fetcher). server/index.js starts them with the worker,
  * so tests and a worker-less process never run a prune behind a test's back.
  */
 const { createRetentionJob } = require('./retention');
+const { createItemTotalsJob } = require('../item-totals');
 const { createTermsJob } = require('../terms');
 
-function createJobs({ db, now = () => Date.now(), log = console, retention: retentionOptions = {}, terms: termsOptions = null } = {}) {
+function createJobs({ db, now = () => Date.now(), log = console, retention: retentionOptions = {}, terms: termsOptions = null, autoItemTotals = false } = {}) {
     const retention = createRetentionJob({ db, now, log, ...retentionOptions });
     const terms = termsOptions ? createTermsJob({ db, now, log, ...termsOptions }) : null;
-    const all = { retention, ...(terms ? { terms } : {}) };
+    const itemTotals = createItemTotalsJob({ db, now, log });
+    const all = { retention, itemTotals, ...(terms ? { terms } : {}) };
     const running = new Map();
     let started = false;
 
@@ -29,7 +31,9 @@ function createJobs({ db, now = () => Date.now(), log = console, retention: rete
     function start() {
         if (started) return false;
         started = true;
-        for (const job of Object.values(all)) job.start();
+        for (const [name, job] of Object.entries(all)) {
+            if (name !== 'itemTotals' || autoItemTotals) job.start();
+        }
         return true;
     }
 
@@ -39,7 +43,7 @@ function createJobs({ db, now = () => Date.now(), log = console, retention: rete
         await Promise.allSettled([...running.values()]);
     }
 
-    return { retention, terms, all, runOnce, start, stop, started: () => started, running: () => running.size };
+    return { retention, terms, itemTotals, all, runOnce, start, stop, started: () => started, running: () => running.size };
 }
 
 module.exports = { createJobs };

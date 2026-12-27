@@ -263,7 +263,7 @@ function createRegistry({ db, now = () => Date.now(), maxItemsCap = 12000 }) {
             search_visibility = @search_visibility, retire_after_sec = @retire_after_sec, crawl = @crawl, updated_at = @updated_at, updated_by = @updated_by
             WHERE key = @key`),
         del: db.prepare('DELETE FROM sources WHERE key = ?'),
-        itemCount: db.prepare('SELECT COUNT(*) AS n FROM items WHERE source_key = ?'),
+        hasItems: db.prepare('SELECT EXISTS(SELECT 1 FROM items WHERE source_key = ?) AS present'),
         dropFrontier: db.prepare('DELETE FROM crawl_frontier WHERE source_key = ?'),
         dropState: db.prepare('DELETE FROM source_state WHERE source_key = ?'),
         resetValidators: db.prepare('DELETE FROM endpoint_state WHERE source_key = ?'),
@@ -370,7 +370,7 @@ function createRegistry({ db, now = () => Date.now(), maxItemsCap = 12000 }) {
         const row = await st.get.get(key);
         if (!row) return null;
         if (changes && changes.key !== undefined && changes.key !== key) throw new RegistryError('key cannot change');
-        if (changes && changes.type !== undefined && changes.type !== row.type && (await st.itemCount.get(key)).n) {
+        if (changes && changes.type !== undefined && changes.type !== row.type && (await st.hasItems.get(key)).present) {
             throw new RegistryError('type cannot change once the source has items (register a new source)');
         }
         const merged = { ...fromRow(row), ...(changes || {}), key };
@@ -398,7 +398,7 @@ function createRegistry({ db, now = () => Date.now(), maxItemsCap = 12000 }) {
     async function remove(key) {
         const row = await st.get.get(key);
         if (!row) return null;
-        if ((await st.itemCount.get(key)).n) throw new RegistryError('the source has items; disable it instead (provenance must stay resolvable)', 'sources.has_items');
+        if ((await st.hasItems.get(key)).present) throw new RegistryError('the source has items; disable it instead (provenance must stay resolvable)', 'sources.has_items');
         await st.del.run(key);
         await st.dropFrontier.run(key);
         await st.dropState.run(key);

@@ -50,8 +50,9 @@ t('boot: the seed, its endpoint on a stub answering like SEC.gov', async () => {
 
 t('the SEC feed is polled every 120 s; the other seeds keep their intervals', async () => {
     assert.strictEqual(seed.poll_interval_sec, 120);
-    // Only the GitHub search (its own rate-limited client) was already this fast; everything else stays at 15 min or more.
-    assert.deepStrictEqual(seeds.filter((s) => (s.poll_interval_sec ?? 3600) < 900).map((s) => s.key).sort(), ['github', 'sec-xbrl-filings']);
+    // Only the GitHub search (its own rate-limited client) was already this fast, and sec-submissions (its rounds share one
+    // SEC limit, test/sec-watched-companies.test.js); everything else stays at 15 min or more.
+    assert.deepStrictEqual(seeds.filter((s) => (s.poll_interval_sec ?? 3600) < 900).map((s) => s.key).sort(), ['github', 'sec-submissions', 'sec-xbrl-filings']);
     const out = await svc.ingest.run(seed.key);
     assert.deepStrictEqual(out.runs.map((r) => r.state), ['ok']);
     assert.strictEqual(out.runs[0].items_created, 3);

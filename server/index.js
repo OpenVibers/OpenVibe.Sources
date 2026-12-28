@@ -81,7 +81,7 @@ async function start({ config, db: givenDb = null, now = () => Date.now(), fetch
         log.warn('[OpenVibe.Sources] owner settings unavailable, the data-source keys fall back to the environment:', err && err.message);
     }
     const places = createPlaces({ file: config.places.file, log, now });
-    const app = createApp({ places, config, db, registry, items, ingest, scheduler, auth, outbox, now, log, limitsNow, merchant, merchantAuth, accountData, accountSend, terms: jobs.terms.watch, settings });
+    const app = createApp({ places, config, db, registry, items, ingest, scheduler, auth, outbox, now, log, limitsNow, merchant, merchantAuth, accountData, accountSend, terms: jobs.terms.watch, settings, lag: jobs.lag });
     // One JWKS client for the process (the SDK shares it with verifyUserToken): refresh in the background
     // on an unref'd timer, keeping the last good keys through a Network outage.
     keys.start();

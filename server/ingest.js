@@ -42,6 +42,9 @@ const { createCrawler } = require('./crawl');
 const { RETIRE_BASELINE, RETIRE_BATCH, SEEN_STEP_MS } = require('./items');
 const { sha256, decodeBody, ParseError } = require('./adapters/util');
 
+// How long a refusal without Retry-After (a 429, or a 403 on a feed or API endpoint) holds a source back.
+const REFUSED_WAIT_MS = 10 * 60 * 1000;
+
 const FAILURE_STATES = new Set(['http_error', 'timeout', 'robots_denied', 'parse_error', 'rate_limited']);
 
 function retryAfterMs(value, now) {
@@ -214,12 +217,15 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             return { run, failed: false, success: true };
         }
         if (res.status === 429) {
-            const wait = Math.min(retryAfterMs(res.headers['retry-after'], now()) ?? 10 * 60 * 1000, 24 * 3600 * 1000);
+            const wait = Math.min(retryAfterMs(res.headers['retry-after'], now()) ?? REFUSED_WAIT_MS, 24 * 3600 * 1000);
             Object.assign(run, { state: 'rate_limited', error_code: 'upstream_429', detail: `the site asked us to wait ${Math.round(wait / 1000)} s` });
             return { run, failed: true, notBefore: now() + wait };
         }
         if (res.status !== 200 && res.status !== 203) {
-            const wait = res.status === 503 ? retryAfterMs(res.headers['retry-after'], now()) : null;
+            // A 403 is how SEC.gov refuses a requester over its fair-access rate, for 10 minutes: a source polled more
+            // often than that waits it out instead of asking again at its next poll (Retry-After, when sent, decides).
+            const wait = res.status === 503 ? retryAfterMs(res.headers['retry-after'], now())
+                : res.status === 403 ? retryAfterMs(res.headers['retry-after'], now()) ?? REFUSED_WAIT_MS : null;
             Object.assign(run, { state: 'http_error', error_code: `http_${res.status}`, detail: `HTTP ${res.status}` });
             return { run, failed: true, notBefore: wait != null ? now() + Math.min(wait, 24 * 3600 * 1000) : null };
         }

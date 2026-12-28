@@ -3,8 +3,10 @@
  * Registry and fetch-run API (service tokens, one capability per route).
  *
  *   sources.source.read
- *     GET  /api/v1/sources                    every source with health and staleness, and the overdue ones by cause
- *     GET  /api/v1/sources/:key
+ *     GET  /api/v1/sources                    every source with health and staleness, the overdue ones by cause, and
+ *                                             `lag`: per source, the 7-day median and 90th percentile of first seen minus
+ *                                             published, in seconds (server/lag.js; null with too few timed items)
+ *     GET  /api/v1/sources/:key               the source, and its `lag`
  *     GET  /api/v1/sources/:key/runs?before=&limit=   fetch runs, newest first
  *     GET  /api/v1/sources/:key/crawl         a crawl source's frontier: pages by state, due, the latest fetches
  *     GET  /api/v1/runs?state=&source=&after=&limit=  fetch runs across sources, oldest first
@@ -33,7 +35,7 @@ function runView(r) {
     };
 }
 
-function sourcesRouter({ db, registry, ingest, auth, limits, terms = null }) {
+function sourcesRouter({ db, registry, ingest, auth, limits, terms = null, lag = null }) {
     const router = express.Router();
     // Each guard, then the principal's per-actor limit (api/actor-limits.js), before any work.
     const read = [auth.requireCap(CAPS.read), limits.reads('sources.read')];
@@ -51,13 +53,14 @@ function sourcesRouter({ db, registry, ingest, auth, limits, terms = null }) {
 
     router.get('/api/v1/sources', read, async (req, res) => {
         const rows = await registry.all();
-        res.json({ sources: rows.map(registry.view), overdue: registry.overdueAll(rows) });
+        // Beside each source, not in it (sources.source@1 fixes a source's shape), like overdue: the job's last pass.
+        res.json({ sources: rows.map(registry.view), overdue: registry.overdueAll(rows), ...(lag ? { lag: lag.view(rows.map((r) => r.key)) } : {}) });
     });
 
     router.get('/api/v1/sources/:key', read, async (req, res) => {
         const row = await registry.get(req.params.key);
         if (!row) return notFound(res, req);
-        res.json({ source: registry.view(row) });
+        res.json({ source: registry.view(row), ...(lag ? { lag: lag.of(row.key) } : {}) });
     });
 
     router.get('/api/v1/sources/:key/runs', read, async (req, res) => {

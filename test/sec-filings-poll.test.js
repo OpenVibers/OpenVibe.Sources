@@ -107,22 +107,36 @@ t('GET /api/v1/sources: each source has its lag, and the answer keeps the releas
     assert.deepStrictEqual(one.body.lag, res.body.lag.sources[seed.key]);
 });
 
-t('the lag numbers from known times: timed items in the window only, null with too few', async () => {
+const NOW = Date.parse('2026-12-28T12:00:00Z');
+const DAY = 86400_000;
+
+/** A fresh database and `put(source, firstSeen, published)`, which inserts in call order (rid follows the calls). */
+async function withItems(fn) {
     const testdb = await require('./db').testDb();
     try {
         const db = testdb.db;
-        const NOW = Date.parse('2026-12-28T12:00:00Z');
         let n = 0;
         const put = (source, firstSeen, published) => db.prepare(`INSERT INTO items (id, source_key, category, identity, kind,
             published_at, content_hash, parser_version, first_seen_at, retrieved_at, change_seq)
             VALUES (@id, @s, 'trade', @id, 'article', @p, 'h', 'v1', @f, @f, @seq)`).run({ id: `itm_${++n}`, s: source, p: published, f: firstSeen, seq: n });
+        await fn(db, put);
+    } finally {
+        await testdb.close();
+    }
+}
+
+/** Filing i (1-based) of the window: published a second past the hour (none at midnight), seen i minutes later. */
+const filing = (i) => {
+    const published = NOW - DAY + i * 3600_000 + 1000;
+    return [published + i * 60_000, new Date(published).toISOString()];
+};
+
+t('the lag numbers from known times: timed items in the window only, null with too few', async () => {
+    await withItems(async (db, put) => {
         // Older than the window first (lower rids, as insertion gives them): never counted, whatever their lag.
-        for (let i = 0; i < 40; i++) await put('feed-a', NOW - 9 * 86400_000 + i * 60_000, new Date(NOW - 10 * 86400_000).toISOString());
+        for (let i = 0; i < 40; i++) await put('feed-a', NOW - 9 * DAY + i * 60_000, new Date(NOW - 10 * DAY).toISOString());
         // In the window: 20 filings seen 60, 120, … 1200 s after they were published.
-        for (let i = 1; i <= 20; i++) {
-            const published = NOW - 86400_000 + i * 3600_000 + 1000;   // a second past the hour: none at midnight
-            await put('feed-a', published + i * 60_000, new Date(published).toISOString());
-        }
+        for (let i = 1; i <= 20; i++) await put('feed-a', ...filing(i));
         // Not counted: no time (a date only is stored as midnight UTC), no date at all.
         await put('feed-a', NOW - 3600_000, '2026-12-27T00:00:00.000Z');
         await put('feed-a', NOW - 3600_000, '2026-12-27');
@@ -137,9 +151,33 @@ t('the lag numbers from known times: timed items in the window only, null with t
         assert.deepStrictEqual(lag.of('feed-a'), { lag_seconds_p50: 630, lag_seconds_p90: 1086, samples: 20 });
         assert.deepStrictEqual(lag.of('feed-b'), { lag_seconds_p50: null, lag_seconds_p90: null, samples: 19 });
         assert.deepStrictEqual(lag.view(['feed-a', 'feed-c']).sources['feed-c'], { lag_seconds_p50: null, lag_seconds_p90: null, samples: 0 });
-    } finally {
-        await testdb.close();
-    }
+    });
+});
+
+t('lag-out-of-order-records: the window is the rows first seen in it, whatever order they were committed in', async () => {
+    await withItems(async (db, put) => {
+        // first_seen_at is stamped when a fetch finishes, before parse and commit, and sources run concurrently: filing 1
+        // commits first (the lowest rid), then a slow run's 40 rows stamped two hours before the window began, then the rest.
+        await put('feed-a', ...filing(1));
+        for (let i = 0; i < 40; i++) await put('feed-b', NOW - 7 * DAY - 2 * 3600_000 + i, new Date(NOW - 8 * DAY).toISOString());
+        for (let i = 2; i <= 20; i++) await put('feed-a', ...filing(i));
+        const lag = createLagJob({ db, now: () => NOW });
+        await lag.runOnce();
+        assert.deepStrictEqual(lag.of('feed-a'), { lag_seconds_p50: 630, lag_seconds_p90: 1086, samples: 20 });
+        assert.deepStrictEqual(lag.of('feed-b'), { lag_seconds_p50: null, lag_seconds_p90: null, samples: 0 }, 'outside the window');
+    });
+});
+
+t('lag-excludes-after-compute-clock: a row first seen after the pass\'s clock is not in the result dated by it', async () => {
+    await withItems(async (db, put) => {
+        for (let i = 1; i <= 20; i++) await put('feed-a', ...filing(i));
+        // Stamped a second after the pass's clock (a fetch that finished while the pass ran), a day late.
+        await put('feed-a', NOW + 1000, new Date(NOW + 1000 - DAY).toISOString());
+        const lag = createLagJob({ db, now: () => NOW });
+        await lag.runOnce();
+        assert.strictEqual(lag.view(['feed-a']).computed_at, new Date(NOW).toISOString());
+        assert.deepStrictEqual(lag.of('feed-a'), { lag_seconds_p50: 630, lag_seconds_p90: 1086, samples: 20 });
+    });
 });
 
 t('done', async () => { await web.close(); await svc.stop(); });

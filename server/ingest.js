@@ -38,6 +38,7 @@ const offDelta = require('./adapters/off-delta');
 const releaseClock = require('./adapters/release-clock');
 const githubAdapter = require('./adapters/github');
 const { createGithub } = require('./github');
+const { createSecSubmissions, PARSER_VERSION: SEC_SUBMISSIONS_PARSER } = require('./sec-submissions');
 const extract = require('./adapters/extract');
 const { createCrawler } = require('./crawl');
 const { RETIRE_BASELINE, RETIRE_BATCH, SEEN_STEP_MS } = require('./items');
@@ -60,6 +61,7 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
     const inflight = new Set();
     const { space, setCrawlDelay } = spacer;
     const github = createGithub({ config, fetcher, robots, spacer, now, log });
+    const secSubmissions = createSecSubmissions({ db, items, fetcher, robots, spacer, now, log });
     let stopping = false;
 
     const st = {
@@ -591,6 +593,28 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
     }
 
     /**
+     * The watched companies' SEC submissions (server/sec-submissions.js): one round over the list is one run row. Its items
+     * are committed company by company as the round goes, each under this run's id; the row is written when the round ends.
+     */
+    async function fetchSecSubmissionsEndpoint(source, endpoint, trigger, failures) {
+        const run = baseRun(source, endpoint.url, trigger, now());
+        const out = await secSubmissions.round(source, endpoint, {
+            runId: run.id, failures, stopping: () => stopping,
+            beforeRequest: async () => { await st.requested.run(now(), source.key); },
+        });
+        const c = out.counts;
+        Object.assign(run, {
+            state: out.state, http_status: out.http_status ?? null, error_code: out.error_code || null, detail: out.detail || null,
+            bytes: out.bytes ?? null, raw_body_hash: out.raw_body_hash || null, parser_version: SEC_SUBMISSIONS_PARSER, finished_at: now(),
+            items_seen: c.seen || 0, items_created: c.created || 0, items_updated: c.updated || 0, items_unchanged: c.unchanged || 0, items_skipped: c.skipped || 0,
+        });
+        const failed = out.state !== 'ok';
+        if (failed) return { run, failed, notBefore: out.notBefore || null };
+        await db.tx(async () => { await st.insertRun.run(run); });
+        return { run, failed: false, success: true, recorded: true };
+    }
+
+    /**
      * A bulk source with `resolver: "off-delta"`: read a text index, then only the delta parts not finished yet.
      * The full export is one gzip stream and cannot be resumed, so the first run starts at the oldest part in the
      * index. A run reads up to its row limit across parts; a part stopped by the limit keeps its row offset in
@@ -823,6 +847,8 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
                         ? await fetchGithubEndpoint(source, endpoint, trigger)
                     : endpoint.resolver === 'release-clock'
                         ? await fetchClockEndpoint(source, endpoint, trigger, row.consecutive_failures)
+                        : endpoint.resolver === 'sec-submissions'
+                            ? await fetchSecSubmissionsEndpoint(source, endpoint, trigger, row.consecutive_failures)
                         : endpoint.resolver
                             ? await fetchResolverEndpoint(source, endpoint, trigger)
                             : await fetchEndpoint(source, endpoint, trigger);
@@ -962,7 +988,7 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
     /** Shutting down: a crawl ends after the page in flight instead of working through its budget. */
     function stop() { stopping = true; }
 
-    return { run, crawlStatus, stop, inflight: () => [...inflight], github };
+    return { run, crawlStatus, stop, inflight: () => [...inflight], github, secSubmissions };
 }
 
 module.exports = { createIngest, FAILURE_STATES, retryAfterMs };

@@ -63,9 +63,20 @@ const RETIRE_BASELINE = 'retire_baseline';
 /** At most this many items are retired a run (retireUnseen); a run that retired as many may have left more for the next. */
 const RETIRE_BATCH = 500;
 
+/**
+ * Sources whose identities name the same thing: an SEC filing has the identity the XBRL feed gives it (its -xbrl.zip URL,
+ * server/sec-submissions.js builds the same one), whichever of these sources sees it. The first to see a filing makes its
+ * item; the other one finds it and counts it unchanged, so a filing is one item, with the first sighting's time.
+ */
+const SAME_IDENTITY = [['sec-xbrl-filings', 'sec-submissions']];
+const sameAs = (key) => SAME_IDENTITY.find((g) => g.includes(key)) || null;
+
 function createItems({ db, emitEvent, now = () => Date.now() }) {
     const st = {
         byIdentity: db.prepare('SELECT * FROM items WHERE source_key = ? AND identity = ?'),
+        byIdentityIn: db.prepare('SELECT * FROM items WHERE source_key = ANY(?::text[]) AND identity = ? ORDER BY first_seen_at, rid LIMIT 1'),
+        // Two sources of a group can meet a new filing at once: the second waits for the first one's commit, then finds it.
+        lockIdentity: db.prepare('SELECT pg_advisory_xact_lock(hashtext(?)) AS locked'),
         byId: db.prepare('SELECT * FROM items WHERE id = ?'),
         insert: db.prepare(`INSERT INTO items (id, source_key, category, identity, kind, canonical_url, title, summary, authors, published_at,
             source_updated_at, fields, content_hash, raw_body_hash, parser_version, license_note, terms_note, first_seen_at, retrieved_at,
@@ -215,8 +226,11 @@ function createItems({ db, emitEvent, now = () => Date.now() }) {
     async function ingest(source, parsedItems, ctx) {
         if (!db.inTransaction()) throw new Error('items.ingest() must run inside the fetch run transaction');
         const counts = { created: 0, updated: 0, unchanged: 0, skipped: 0 };
+        const group = sameAs(source.key);
         for (const it of parsedItems) {
-            const cur = await st.byIdentity.get(source.key, it.identity);
+            if (group) await st.lockIdentity.get(it.identity);
+            const cur = group ? await st.byIdentityIn.get(group, it.identity) : await st.byIdentity.get(source.key, it.identity);
+            if (cur && cur.source_key !== source.key) { counts.unchanged++; continue; }   // the other source's item: not ours to write
             const v = values(source, it, ctx);
             if (ctx.members && cur && !cur.removed_at) ctx.members.push(cur.id);
             if (!cur) {

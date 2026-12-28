@@ -19,6 +19,10 @@ the products decide what, if anything, to publish.
 - **Items and runs:** `server/items.js` (identity, revisions, content hash); jobs in
   `server/jobs/`; events in `server/events/`; each source's 7-day lag (first seen minus published) in
   `server/lag.js`, a job's last pass shown by `GET /api/v1/sources`.
+- **SEC:** every request to sec.gov hosts shares one limit, 4 a second (`server/spacer.js` `shared`,
+  `SOURCES_SEC_MAX_PER_SEC`). `server/sec-submissions.js` reads the watched companies' submissions in rounds
+  (`PUT /api/v1/sources/sec-submissions/watchlist`, else `seeds/sec-watch.json`). A filing it sees is the same item as
+  the XBRL feed's (`server/items.js` `SAME_IDENTITY`).
 - **Merchant opt-in:** `server/merchant.js`, `server/merchant-auth.js`, `server/merchant-pages.js`,
   `server/views/merchant.js`; public pages in `server/views/home.js`.
 - **Pages:** server-rendered with `openvibe-shared/shell`; `public/merchant-arrival.js` is the only

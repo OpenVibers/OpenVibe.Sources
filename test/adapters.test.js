@@ -214,6 +214,13 @@ t('helpers: charset decoding, date and URL strictness', () => {
     assert.strictEqual(toIsoDate('1726790400'), null, 'bare numbers are ambiguous');
     assert.strictEqual(toIsoDate('yesterday'), null);
     assert.strictEqual(toIsoDate('1970-01-01'), null, 'implausible years are refused');
+    // A day its month lacks is no date (Date.parse alone makes 3 March of each), in the forms feeds use; the last day passes.
+    for (const bad of ['2026-02-31', '2026-02-31T12:00:00Z', 'Tue, 31 Feb 2026 17:30:55 EST', '31 Feb 2026 17:30:55 GMT', 'February 31, 2026',
+        '2026/02/31', '02/31/2026', '2026-02-29', '2100-02-29', '2026-04-31']) assert.strictEqual(toIsoDate(bad), null, bad);
+    assert.strictEqual(toIsoDate('Sat, 28 Feb 2026 17:30:55 EST'), '2026-02-28T22:30:55.000Z');
+    assert.strictEqual(toIsoDate('2026-02-28T12:00:00Z'), '2026-02-28T12:00:00.000Z');
+    assert.strictEqual(toIsoDate('2024-02-29'), '2024-02-29T00:00:00.000Z');
+    assert.strictEqual(toIsoDate('Thu, 30 Apr 2026 09:00:00 GMT'), '2026-04-30T09:00:00.000Z');
     assert.strictEqual(canonicalUrl('javascript:alert(1)'), null);
     assert.strictEqual(canonicalUrl('https://user:pw@example.com/'), null);
     assert.strictEqual(canonicalUrl('HTTPS://Example.COM:443/a?gclid=1&b=2#x'), 'https://example.com/a?b=2');

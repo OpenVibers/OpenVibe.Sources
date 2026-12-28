@@ -1,0 +1,104 @@
+{
+ "cik": "0000831001",
+ "entityType": "operating",
+ "name": "CITIGROUP INC",
+ "tickers": [
+  "C",
+  "C-PN",
+  "C-PR",
+  "DWTS",
+  "UWTU"
+ ],
+ "exchanges": [
+  "NYSE",
+  "NYSE",
+  "NYSE",
+  "NYSE",
+  "NYSE"
+ ],
+ "filings": {
+  "recent": {
+   "accessionNumber": [
+    "0000950103-26-019775",
+    "0000950103-26-019772",
+    "0001918704-26-040192"
+   ],
+   "filingDate": [
+    "2026-12-23",
+    "2026-12-23",
+    "2026-12-23"
+   ],
+   "reportDate": [
+    "",
+    "",
+    ""
+   ],
+   "acceptanceDateTime": [
+    "2026-12-23T22:30:55.000Z",
+    "2026-12-23T22:28:50.000Z",
+    "2026-12-23T22:28:32.000Z"
+   ],
+   "act": [
+    "33",
+    "33",
+    "34"
+   ],
+   "form": [
+    "424B2",
+    "424B2",
+    "FWP"
+   ],
+   "fileNumber": [
+    "333-293732",
+    "333-293732",
+    "333-293732"
+   ],
+   "filmNumber": [
+    "261677502",
+    "261677490",
+    "261677486"
+   ],
+   "items": [
+    "",
+    "",
+    ""
+   ],
+   "core_type": [
+    "424B2",
+    "424B2",
+    "FWP"
+   ],
+   "size": [
+    228927,
+    446111,
+    292820
+   ],
+   "isXBRL": [
+    1,
+    1,
+    0
+   ],
+   "isInlineXBRL": [
+    1,
+    1,
+    0
+   ],
+   "isXBRLNumeric": [
+    0,
+    0,
+    0
+   ],
+   "primaryDocument": [
+    "dp259125_424b2-26nir125381d.htm",
+    "dp259116_424b2-us26t5029d.htm",
+    "formfwp.htm"
+   ],
+   "primaryDocDescription": [
+    "PRICING SUPPLEMENT",
+    "PRICING SUPPLEMENT",
+    "FORM FWP"
+   ]
+  },
+  "files": []
+ }
+}

@@ -110,6 +110,9 @@ function load(env = process.env) {
             robotsTtlMs: int(env.SOURCES_ROBOTS_TTL_MS, 24 * 3600 * 1000),
             // Minimum gap between any two requests to one host, whatever the sources say.
             hostMinIntervalMs: int(env.SOURCES_HOST_MIN_INTERVAL_MS, 1000),
+            // Every request this service makes to sec.gov and its hosts shares one limit (server/spacer.js `shared`): SEC
+            // allows 10 a second per requester in all; ours stays at 4 (1 to 8), leaving the rest to OpenVibe.Trade.
+            secPerSecond: Math.min(8, Math.max(1, int(env.SOURCES_SEC_MAX_PER_SEC, 4))),
             allowedPorts: list(env.SOURCES_ALLOWED_PORTS, ['80', '443']).map(Number),
             // Exact hostnames/IPs that may resolve to private or loopback addresses (tests and
             // deliberate on-host sources only). Empty in production.

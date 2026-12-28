@@ -21,7 +21,8 @@ const t = suite('release-clock');
 const seeds = require('../seeds/sources.json').sources;
 const BLS = seeds.find((s) => s.key === 'bls-economic-releases');
 const DOL = seeds.find((s) => s.key === 'dol-weekly-claims');
-const OFFICIAL = { 'bls-economic-releases': 'https://www.bls.gov', 'dol-weekly-claims': 'https://oui.doleta.gov', 'bls-releases-b': 'https://www.bls.gov' };
+const OFFICIAL = { 'bls-economic-releases': 'https://www.bls.gov', 'dol-weekly-claims': 'https://oui.doleta.gov', 'bls-releases-b': 'https://www.bls.gov',
+    'bls-calendar-checks': 'https://www.bls.gov', 'dol-calendar-checks': 'https://oui.doleta.gov' };
 const at = (iso) => Date.parse(iso);
 
 // The recorded text in the agencies' HTML: BLS schedules are a <table> of <td> cells, releases a <pre> block, the DOL
@@ -52,7 +53,7 @@ const due = async (key) => Number((await row(key)).next_due_at);
 
 /** What Trade's applyItem hands its parser, with the stub's origin put back to the agency's. */
 function tradeRead(item) {
-    const url = item.canonical_url.replace(web.origin, OFFICIAL[item.source_key]);
+    const url = item.canonical_url.replace(/^http:\/\/127\.0\.0\.1:\d+/, OFFICIAL[item.source_key]);
     const f = item.fields.release_clock;
     const input = { ...f, source_url: url, retrieved_at: item.provenance.retrieved_at, first_seen_at: item.provenance.first_seen_at };
     if (url === trade.SERIES[f.series].schedule) { assert.strictEqual(f.complete, true); return trade.parseSchedule(input); }
@@ -213,9 +214,105 @@ t('the registry takes release-clock only on a schedule page it knows', async () 
     assert.match(res.body.detail, /release-clock needs a schedule page it knows/);
 });
 
+// Pages the agencies could serve that Trade's parser refuses: each one Sources must refuse too, never a complete schedule.
+const table = (rows) => html(`<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`);
+const JOBS = [['November 2026', 'Dec. 11, 2026', '08:30 AM'], ['December 2026', 'Jan. 08, 2027', '08:30 AM'], ['February 2027', 'Mar. 05, 2027', '08:30 AM'], ['March 2027', 'Apr. 02, 2027', '08:30 AM']];
+const DOL_INTRO = pages.claims_schedule.split('\n')[0];
+const dolPage = (rows) => html(`<p>${DOL_INTRO}</p><table><tr><th>Release Date</th><th>Release Time</th></tr>${rows.map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</table>`);
+const bad = { bls: table(JOBS), dol: '', current: '' };
+let badWeb;
+const BAD_JOBS = 'bls-calendar-checks';
+const BAD_DOL = 'dol-calendar-checks';
+const releaseClock = require('../server/adapters/release-clock');
+const tradeSchedule = (series, page, extra = {}) => trade.parseSchedule({ series, source_url: trade.SERIES[series].schedule, text: releaseClock.htmlText(page), ...extra });
+const runOf = async (key) => {
+    await svc.db.prepare('UPDATE sources SET last_request_at = NULL, not_before = 0 WHERE key = ?').run(key);
+    return (await svc.ingest.run(key)).runs;
+};
+
+t('reject-invalid-complete-calendar: a repeated month, a row with no time, 13:30 AM and an untimed DOL exception are refused, as Trade refuses them', async () => {
+    badWeb = await site({
+        '/robots.txt': () => ({ status: 404 }),
+        '/schedule/news_release/empsit.htm': () => ({ body: bad.bls }),
+        '/news.release/empsit.nr0.htm': () => ({ body: release(bad.current) }),
+        '/unemploy/archive.asp': () => ({ body: bad.dol }),
+    });
+    const local = (s, key, path) => ({ ...s, key, endpoints: s.endpoints.filter((e) => e.url.endsWith(path)).map((e) => ({ ...e, url: e.url.replace(OFFICIAL[s.key], badWeb.origin) })), min_interval_ms: 0, enabled: true });
+    for (const def of [local(BLS, BAD_JOBS, '/empsit.htm'), local(DOL, BAD_DOL, '/archive.asp')]) {
+        assert.strictEqual((await request(svc.base, 'POST', '/api/v1/sources', { token: admin(), body: def })).status, 201);
+    }
+    clock = at('2026-12-10T13:00:00Z');
+    const bls = {
+        'a reference month twice': [table([...JOBS, ['March 2027', 'Apr. 09, 2027', '08:30 AM']]), /reference month 2027-03 twice/, /duplicate reference period/],
+        'a row whose time is not set': [table([...JOBS, ['April 2027', 'May 07, 2027', '(1)']]), /a BLS release row Sources cannot read: April 2027/, /incomplete BLS schedule parse/],
+        'a clock of 13:30 AM': [table([JOBS[0], ['December 2026', 'Jan. 08, 2027', '13:30 AM']]), /not a release time: 13:30 AM/, /invalid Eastern clock time/],
+    };
+    for (const [name, [page, ours, theirs]] of Object.entries(bls)) {
+        assert.throws(() => tradeSchedule('jobs', page), theirs, `Trade refuses ${name}`);
+        bad.bls = page;
+        const runs = await runOf(BAD_JOBS);
+        assert.deepStrictEqual(runs.map((r) => r.state), ['parse_error'], name);
+        assert.match(runs[0].detail, ours, name);
+    }
+    // DOL: an exception Wednesday with no stated time would leave Trade the ordinary Thursday 8:30 (Veterans Day 2027).
+    clock = at('2026-12-28T15:00:00Z');
+    const rows = [['Wednesday, November 25, 2026', '8:30 AM EST'], ['Wednesday, November 10, 2027', 'TBD'], ['Wednesday, November 24, 2027', '8:30 AM EST']];
+    const thursday = tradeSchedule('claims', dolPage(rows), { from: '2026-12-28', to: '2027-12-31' }).find((r) => r.id === 'claims:2027-11-06');
+    assert.strictEqual(thursday.scheduled_at, '2027-11-11T13:30:00Z', 'what Trade would make of it: the holiday Thursday');
+    const dol = {
+        'an exception with no stated time': [dolPage(rows), /Wednesday, November 10, 2027 has no stated release time/],
+        'an exception on a day that is not a Wednesday': [dolPage([rows[0], ['Wednesday, November 11, 2027', '8:30 AM EST']]), /is not a Wednesday/],
+        'an exception on another weekday': [dolPage([rows[0], ['Friday, July 2, 2027', '8:30 AM EST']]), /is not on a Wednesday/],
+    };
+    for (const [name, [page, ours]] of Object.entries(dol)) {
+        bad.dol = page;
+        const runs = await runOf(BAD_DOL);
+        assert.deepStrictEqual(runs.map((r) => r.state), ['parse_error'], name);
+        assert.match(runs[0].detail, ours, name);
+    }
+    assert.deepStrictEqual(await itemsOf(BAD_JOBS), [], 'no schedule item from a refused page');
+    assert.deepStrictEqual(await itemsOf(BAD_DOL), []);
+    // Exceptions listed further ahead than Trade takes (two years): the covered days end at the last year end within them.
+    bad.dol = dolPage([rows[0], rows[2], ['Wednesday, November 22, 2028', '8:30 AM EST'], ['Wednesday, November 21, 2029', '8:30 AM EST']]);
+    assert.deepStrictEqual((await runOf(BAD_DOL)).map((r) => r.state), ['ok']);
+    const [item] = await itemsOf(BAD_DOL);
+    assert.deepStrictEqual([item.fields.release_clock.from, item.fields.release_clock.to], ['2026-12-28', '2027-12-31']);
+    assert.ok(tradeRead(item).length > 50, 'and Trade reads it');
+});
+
+t('a release page whose header clock Trade refuses is not the release; a calendar refused after a release keeps the release and fails the next run', async () => {
+    bad.bls = table(JOBS);
+    clock = at('2026-12-11T13:00:00Z');
+    assert.deepStrictEqual((await runOf(BAD_JOBS)).map((r) => [r.state, r.items_created]), [['ok', 1]]);
+    assert.strictEqual(await due(BAD_JOBS), at('2026-12-11T13:30:00Z'));
+    const header = '8:30 a.m. (ET) Friday, December 11, 2026';
+    const page = pages.jobs_winter.replace('8:30 a.m. (ET) Friday, December 4, 2026', header);
+    bad.current = page.replace('8:30 a.m.', '13:30 a.m.');
+    assert.throws(() => trade.parseReleased({ series: 'jobs', source_url: 'https://www.bls.gov/news.release/archives/empsit_12112026.htm', text: releaseClock.htmlText(release(bad.current)), retrieved_at: '2026-12-11T13:30:00Z' }), /invalid Eastern clock time/);
+    clock = at('2026-12-11T13:30:00Z');
+    assert.deepStrictEqual((await runOf(BAD_JOBS)).map((r) => [r.state, r.items_created]), [['ok', 0]]);
+    assert.deepStrictEqual((await itemsOf(BAD_JOBS)).map((i) => i.kind), ['release_schedule'], 'not taken as the release');
+    // The release is there; the calendar read again in the same run now lists a month twice.
+    bad.current = page;
+    bad.bls = table([...JOBS, ['March 2027', 'Apr. 09, 2027', '08:30 AM']]);
+    clock = at('2026-12-11T13:30:20Z');
+    const found = await runOf(BAD_JOBS);
+    assert.deepStrictEqual(found.map((r) => [r.state, r.items_created]), [['ok', 1]]);
+    assert.match(found[0].detail, /the schedule page was refused: .*twice/);
+    const item = (await itemsOf(BAD_JOBS)).find((i) => i.kind === 'release');
+    assert.strictEqual(item.canonical_url, `${badWeb.origin}/news.release/archives/empsit_12112026.htm`);
+    assert.strictEqual(tradeRead(item).scheduled_at, '2026-12-11T13:30:00Z');
+    assert.ok(await due(BAD_JOBS) <= clock, 'the schedule is asked again at once');
+    clock = at('2026-12-11T13:30:40Z');
+    const next = await runOf(BAD_JOBS);
+    assert.deepStrictEqual(next.map((r) => r.state), ['parse_error'], 'the refused calendar is a recorded failure');
+    assert.strictEqual((await itemsOf(BAD_JOBS)).length, 2, 'and changes no item');
+});
+
 t('stop', async () => {
     await svc.stop();
     await web.close();
+    if (badWeb) await badWeb.close();
 });
 
 t.run();

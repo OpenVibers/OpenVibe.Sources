@@ -514,7 +514,7 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             return { run, failed: true };
         }
         if (parsed.idle) return { idle: true, nextDueAt: parsed.nextDueAt };
-        Object.assign(run, { finished_at: now(), raw_body_hash: hash.digest('hex'), parser_version: releaseClock.PARSER_VERSION });
+        Object.assign(run, { finished_at: now(), raw_body_hash: hash.digest('hex'), parser_version: releaseClock.PARSER_VERSION, detail: parsed.meta.refused ? parsed.meta.refused.slice(0, 500) : null });
         await db.tx(async () => {
             const counts = await items.ingest(source, parsed.items, {
                 runId: run.id, rawBodyHash: run.raw_body_hash, parserVersion: releaseClock.PARSER_VERSION, retrievedAt: run.finished_at,

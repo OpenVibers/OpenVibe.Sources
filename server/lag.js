@@ -3,7 +3,9 @@
  * How late each source shows us what it publishes: over the items first seen in the last 7 days, first_seen_at minus
  * published_at, its median and 90th percentile in seconds (GET /api/v1/sources, `lag`). Only an item whose published_at
  * carries a time counts: a date-only value is stored as midnight UTC (adapters/util.js toIsoDate), so an exact midnight
- * is left out with it. Fewer than MIN_SAMPLES such items in the window: null, not a number from a handful.
+ * is left out with it. Fewer than MIN_SAMPLES such items in the window: null, not a number from a handful. A release clock
+ * (resolver release-clock) is the exception: each release is one exact sample, its first sight minus its planned minute,
+ * and a few a week is all there are, so it shows its lag from the first one (SCHEDULED_MIN_SAMPLES).
  *
  * Computed by a job every LAG_EVERY_MS and kept in memory, never per request: the request reads the last pass. The pass
  * reads only the window's rows, selected on first_seen_at itself through its index (migrations/0017): rid order does not
@@ -13,6 +15,7 @@
  */
 const WINDOW_MS = 7 * 24 * 3600_000;
 const MIN_SAMPLES = 20;
+const SCHEDULED_MIN_SAMPLES = 1;
 const LAG_EVERY_MS = 10 * 60_000;
 const FIRST_PASS_MS = 30_000;
 
@@ -39,10 +42,7 @@ function createLagJob({ db, now = () => Date.now(), log = console, everyMs = LAG
         const since = at - WINDOW_MS;
         const bySource = new Map();
         for (const r of await st.lag.all({ since, at })) {
-            const n = Number(r.n);
-            bySource.set(r.source_key, n < minSamples
-                ? { lag_seconds_p50: null, lag_seconds_p90: null, samples: n }
-                : { lag_seconds_p50: Math.round(Number(r.p50) / 1000), lag_seconds_p90: Math.round(Number(r.p90) / 1000), samples: n });
+            bySource.set(r.source_key, { n: Number(r.n), p50: Math.round(Number(r.p50) / 1000), p90: Math.round(Number(r.p90) / 1000) });
         }
         last = { computedAt: at, bySource };
         return { computed_at: at, sources: bySource.size };
@@ -53,15 +53,17 @@ function createLagJob({ db, now = () => Date.now(), log = console, everyMs = LAG
         return running;
     }
 
-    /** One source's numbers from the last pass (nulls before the first pass, or with too few items). */
-    function of(key) {
-        return last.bySource.get(key) || { lag_seconds_p50: null, lag_seconds_p90: null, samples: 0 };
+    /** One source's numbers from the last pass (nulls before the first pass, or with fewer items than `min`). */
+    function of(key, min = minSamples) {
+        const r = last.bySource.get(key);
+        if (!r) return { lag_seconds_p50: null, lag_seconds_p90: null, samples: 0 };
+        return r.n < min ? { lag_seconds_p50: null, lag_seconds_p90: null, samples: r.n } : { lag_seconds_p50: r.p50, lag_seconds_p90: r.p90, samples: r.n };
     }
 
-    /** Every listed source's numbers, as GET /api/v1/sources shows them. */
-    function view(keys) {
+    /** Every listed source's numbers, as GET /api/v1/sources shows them; `scheduled` names the release clocks. */
+    function view(keys, scheduled = new Set()) {
         const sources = {};
-        for (const k of keys) sources[k] = of(k);
+        for (const k of keys) sources[k] = of(k, scheduled.has(k) ? SCHEDULED_MIN_SAMPLES : minSamples);
         return { window_days: WINDOW_MS / (24 * 3600_000), min_samples: minSamples,
             computed_at: last.computedAt == null ? null : new Date(last.computedAt).toISOString(), sources };
     }
@@ -84,4 +86,4 @@ function createLagJob({ db, now = () => Date.now(), log = console, everyMs = LAG
     return { runOnce, start, stop, of, view };
 }
 
-module.exports = { createLagJob, WINDOW_MS, MIN_SAMPLES, LAG_EVERY_MS };
+module.exports = { createLagJob, WINDOW_MS, MIN_SAMPLES, SCHEDULED_MIN_SAMPLES, LAG_EVERY_MS };

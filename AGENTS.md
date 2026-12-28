@@ -14,7 +14,8 @@ the products decide what, if anything, to publish.
 - **Fetch pipeline:** `server/net/guard.js` (public-address check), `server/net/fetcher.js`,
   `server/robots.js`, `server/spacer.js`, `server/ingest.js`, `server/scheduler.js`.
 - **Adapters:** `server/adapters/` (feed, sitemap, jsonld, api, bulk, crawl, manual); evidence-derived
-  adapters in `adapters/<domain>.json`; `server/crawl.js` for the crawl type.
+  adapters in `adapters/<domain>.json`; `server/crawl.js` for the crawl type. `server/adapters/release-clock.js` is
+  the US release calendar for Trade (BLS jobs, CPI, JOLTS; DOL claims): it names its own next run (ingest.js).
 - **Items and runs:** `server/items.js` (identity, revisions, content hash); jobs in
   `server/jobs/`; events in `server/events/`; each source's 7-day lag (first seen minus published) in
   `server/lag.js`, a job's last pass shown by `GET /api/v1/sources`.

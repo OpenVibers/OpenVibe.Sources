@@ -830,6 +830,74 @@
       "default_indexability": "noindex"
     },
     {
+      "key": "bls-economic-releases",
+      "name": "BLS release calendar and releases: jobs, consumer prices, job openings",
+      "type": "api",
+      "category": "trade",
+      "homepage_url": "https://www.bls.gov/schedule/news_release/",
+      "endpoints": [
+        {
+          "url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+          "resolver": "release-clock",
+          "item_kind": "release",
+          "max_bytes": 4194304,
+          "timeout_ms": 20000
+        },
+        {
+          "url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+          "resolver": "release-clock",
+          "item_kind": "release",
+          "max_bytes": 4194304,
+          "timeout_ms": 20000
+        },
+        {
+          "url": "https://www.bls.gov/schedule/news_release/jolts.htm",
+          "resolver": "release-clock",
+          "item_kind": "release",
+          "max_bytes": 4194304,
+          "timeout_ms": 20000
+        }
+      ],
+      "robots_note": "https://www.bls.gov/robots.txt checked 2026-12-28: 'User-agent:*' disallows only /scripts, /crs, /_private, /iisadmin, /srchadm, /advisory/members/, /idcf and /*print*; /schedule/news_release/ and /news.release/ (current and archives) are allowed, and the OpenVibeBot User-Agent got 200 on each page read. api.bls.gov answers 'Disallow: /' and is not used. If www.bls.gov refuses us (403), the round stops and waits longer each time; no other address or User-Agent is tried. The fetcher re-checks robots.txt on every run.",
+      "terms_note": "Verified 2026-12-28 (openvibe-sdk data-rights bls-economic-releases, 0.262.0): 'You are free to use our public domain material without specific permission, although we do ask that you cite the Bureau of Labor Statistics as the source' (https://www.bls.gov/bls/linksite.htm); no emblem, no licensed pictures. Each schedule page is read once a day; each release only from its planned minute on, every 20 s for at most 10 minutes until the release page carries the planned day, then nothing until the next planned time. One release item: the dated archive address as canonical_url, the page's extracted text for Trade's parser, published_at the planned time. Re-verify before enabling.",
+      "license_note": "US federal government work (public domain in the US); cite 'Source: U.S. Bureau of Labor Statistics'.",
+      "min_interval_ms": 2000,
+      "poll_interval_sec": 86400,
+      "stale_after_sec": 259200,
+      "max_items": 10,
+      "enabled": false,
+      "review_required": true,
+      "sensitivity": "financial",
+      "default_indexability": "noindex"
+    },
+    {
+      "key": "dol-weekly-claims",
+      "name": "DOL weekly unemployment insurance claims: release schedule",
+      "type": "api",
+      "category": "trade",
+      "homepage_url": "https://oui.doleta.gov/unemploy/archive.asp",
+      "endpoints": [
+        {
+          "url": "https://oui.doleta.gov/unemploy/archive.asp",
+          "resolver": "release-clock",
+          "item_kind": "release",
+          "max_bytes": 1048576,
+          "timeout_ms": 20000
+        }
+      ],
+      "robots_note": "https://oui.doleta.gov/robots.txt checked 2026-12-28: answers 200 with an empty file, so nothing is disallowed; the archive page answered the OpenVibeBot User-Agent with 200. The fetcher re-checks robots.txt on every run.",
+      "terms_note": "Verified 2026-12-28 (openvibe-sdk data-rights dol-weekly-claims, 0.262.0): 'Materials created by the federal government are generally part of the public domain and may be used, reproduced and distributed without permission' (https://www.dol.gov/general/aboutdol/copyright); no seals, logos or implied endorsement. The archive page states the schedule (Thursdays 8:30 a.m. Eastern, with its listed exceptions); it is read once a day and becomes one schedule item covering through the last year it lists. Each release is published only as a PDF (oui.doleta.gov/press/<year>/<mmddyy>.pdf) and Sources reads no PDF yet, so the weekly figures are not delivered. Re-verify before enabling.",
+      "license_note": "US federal government work (public domain in the US); cite 'Source: U.S. Department of Labor'.",
+      "min_interval_ms": 2000,
+      "poll_interval_sec": 86400,
+      "stale_after_sec": 259200,
+      "max_items": 5,
+      "enabled": false,
+      "review_required": true,
+      "sensitivity": "financial",
+      "default_indexability": "noindex"
+    },
+    {
       "key": "sec-company-tickers",
       "name": "SEC EDGAR: company tickers and exchanges",
       "type": "api",

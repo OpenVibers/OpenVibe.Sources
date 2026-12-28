@@ -16,7 +16,8 @@ the products decide what, if anything, to publish.
 - **Adapters:** `server/adapters/` (feed, sitemap, jsonld, api, bulk, crawl, manual); evidence-derived
   adapters in `adapters/<domain>.json`; `server/crawl.js` for the crawl type.
 - **Items and runs:** `server/items.js` (identity, revisions, content hash); jobs in
-  `server/jobs/`; events in `server/events/`.
+  `server/jobs/`; events in `server/events/`; each source's 7-day lag (first seen minus published) in
+  `server/lag.js`, a job's last pass shown by `GET /api/v1/sources`.
 - **Merchant opt-in:** `server/merchant.js`, `server/merchant-auth.js`, `server/merchant-pages.js`,
   `server/views/merchant.js`; public pages in `server/views/home.js`.
 - **Pages:** server-rendered with `openvibe-shared/shell`; `public/merchant-arrival.js` is the only

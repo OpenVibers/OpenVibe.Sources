@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="windows-1252"?>
+<rss version="2.0">
+  <channel>
+    <title>All XBRL Filings Submitted to the SEC.</title>
+    <link>https://www.sec.gov/spotlight/xbrl/filings-and-feeds.shtml</link>
+    <atom:link href="https://www.sec.gov/Archives/edgar/xbrlrss.all.xml" rel="self" type="application/rss+xml" xmlns:atom="https://www.w3.org/2005/Atom"/>
+    <description>This is a list of up to 200 of the latest XBRL filings, updated every 10 minutes.</description>
+    <language>en-us</language>
+    <pubDate>Fri, 25 Dec 2026 21:50:03 EST</pubDate>
+    <lastBuildDate>Fri, 25 Dec 2026 21:50:03 EST</lastBuildDate>
+    <item>
+      <title>SPARTA COMMERCIAL SERVICES, INC. (0000318299) (Filer)</title>
+      <link>https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/0001493152-26-058237-index.htm</link>
+      <guid>https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/0001493152-26-058237-xbrl.zip</guid>
+      <enclosure url="https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/0001493152-26-058237-xbrl.zip" length="159384" type="application/zip" />
+      <description>10-Q</description>
+      <pubDate>Wed, 23 Dec 2026 17:31:12 EST</pubDate>
+      <edgar:xbrlFiling xmlns:edgar="https://www.sec.gov/Archives/edgar">
+        <edgar:companyName>SPARTA COMMERCIAL SERVICES, INC.</edgar:companyName>
+        <edgar:formType>10-Q</edgar:formType>
+        <edgar:filingDate>12/23/2026</edgar:filingDate>
+        <edgar:cikNumber>0000318299</edgar:cikNumber>
+        <edgar:accessionNumber>0001493152-26-058237</edgar:accessionNumber>
+        <edgar:fileNumber>000-09483</edgar:fileNumber>
+        <edgar:acceptanceDatetime>20261223173112</edgar:acceptanceDatetime>
+        <edgar:period>20261031</edgar:period>
+        <edgar:assistantDirector>Office of Trade &amp; Services</edgar:assistantDirector>
+        <edgar:assignedSic>7389</edgar:assignedSic>
+        <edgar:fiscalYearEnd>0430</edgar:fiscalYearEnd>
+        <edgar:xbrlFiles>
+          <edgar:xbrlFile edgar:sequence="1" edgar:file="form10-q.htm" edgar:type="10-Q" edgar:size="1524618" edgar:description="10-Q" edgar:inlineXBRL="true" edgar:url="https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/form10-q.htm" />
+          <edgar:xbrlFile edgar:sequence="2" edgar:file="ex31-1.htm" edgar:type="EX-31.1" edgar:size="11203" edgar:description="EX-31.1" edgar:url="https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/ex31-1.htm" />
+          <edgar:xbrlFile edgar:sequence="3" edgar:file="ex31-2.htm" edgar:type="EX-31.2" edgar:size="11094" edgar:description="EX-31.2" edgar:url="https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/ex31-2.htm" />
+          <edgar:xbrlFile edgar:sequence="4" edgar:file="ex32-1.htm" edgar:type="EX-32.1" edgar:size="6427" edgar:description="EX-32.1" edgar:url="https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/ex32-1.htm" />
+          <edgar:xbrlFile edgar:sequence="5" edgar:file="srco-20261031.xsd" edgar:type="EX-101.SCH" edgar:size="36466" edgar:description="XBRL SCHEMA FILE" edgar:url="https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/srco-20261031.xsd" />
+          <edgar:xbrlFile edgar:sequence="6" edgar:file="srco-20261031_cal.xml" edgar:type="EX-101.CAL" edgar:size="49571" edgar:description="XBRL CALCULATION FILE" edgar:url="https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/srco-20261031_cal.xml" />
+          <edgar:xbrlFile edgar:sequence="7" edgar:file="srco-20261031_def.xml" edgar:type="EX-101.DEF" edgar:size="182232" edgar:description="XBRL DEFINITION FILE" edgar:url="https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/srco-20261031_def.xml" />
+          <edgar:xbrlFile edgar:sequence="8" edgar:file="srco-20261031_lab.xml" edgar:type="EX-101.LAB" edgar:size="337161" edgar:description="XBRL LABEL FILE" edgar:url="https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/srco-20261031_lab.xml" />
+          <edgar:xbrlFile edgar:sequence="9" edgar:file="srco-20261031_pre.xml" edgar:type="EX-101.PRE" edgar:size="283236" edgar:description="XBRL PRESENTATION FILE" edgar:url="https://www.sec.gov/Archives/edgar/data/318299/000149315226058237/srco-20261031_pre.xml" />
+        </edgar:xbrlFiles>
+      </edgar:xbrlFiling>
+    </item>
+    <item>
+      <title>CITIGROUP INC (0000831001) (Filer)</title>
+      <link>https://www.sec.gov/Archives/edgar/data/831001/000095010326019775/0000950103-26-019775-index.htm</link>
+      <guid>https://www.sec.gov/Archives/edgar/data/831001/000095010326019775/0000950103-26-019775-xbrl.zip</guid>
+      <enclosure url="https://www.sec.gov/Archives/edgar/data/831001/000095010326019775/0000950103-26-019775-xbrl.zip" length="3102" type="application/zip" />
+      <description>424B2</description>
+      <pubDate>Wed, 23 Dec 2026 17:30:55 EST</pubDate>
+      <edgar:xbrlFiling xmlns:edgar="https://www.sec.gov/Archives/edgar">
+        <edgar:companyName>CITIGROUP INC</edgar:companyName>
+        <edgar:formType>424B2</edgar:formType>
+        <edgar:filingDate>12/23/2026</edgar:filingDate>
+        <edgar:cikNumber>0000831001</edgar:cikNumber>
+        <edgar:accessionNumber>0000950103-26-019775</edgar:accessionNumber>
+        <edgar:fileNumber>333-293732</edgar:fileNumber>
+        <edgar:acceptanceDatetime>20261223173055</edgar:acceptanceDatetime>
+        <edgar:period>19691231</edgar:period>
+        <edgar:otherCikNumbers>0000200245</edgar:otherCikNumbers>
+        <edgar:assistantDirector>Office of Finance</edgar:assistantDirector>
+        <edgar:assignedSic>6211</edgar:assignedSic>
+        <edgar:fiscalYearEnd>1231</edgar:fiscalYearEnd>
+        <edgar:xbrlFiles>
+          <edgar:xbrlFile edgar:sequence="1" edgar:file="dp259125_424b2-26nir125381d.htm" edgar:type="424B2" edgar:size="71962" edgar:description="PRICING SUPPLEMENT" edgar:url="https://www.sec.gov/Archives/edgar/data/831001/000095010326019775/dp259125_424b2-26nir125381d.htm" />
+          <edgar:xbrlFile edgar:sequence="2" edgar:file="dp259125_exfilingfees.htm" edgar:type="EX-FILING FEES" edgar:size="17467" edgar:description="EX-FILING FEES" edgar:inlineXBRL="true" edgar:url="https://www.sec.gov/Archives/edgar/data/831001/000095010326019775/dp259125_exfilingfees.htm" />
+          <edgar:xbrlFile edgar:sequence="3" edgar:file="image_001.jpg" edgar:type="GRAPHIC" edgar:size="3010" edgar:description="GRAPHIC" edgar:url="https://www.sec.gov/Archives/edgar/data/831001/000095010326019775/image_001.jpg" />
+        </edgar:xbrlFiles>
+      </edgar:xbrlFiling>
+    </item>
+    <item>
+      <title>DEUTSCHE BANK AKTIENGESELLSCHAFT (0001159508) (Filer)</title>
+      <link>https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/0000950103-26-019774-index.htm</link>
+      <guid>https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/0000950103-26-019774-xbrl.zip</guid>
+      <enclosure url="https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/0000950103-26-019774-xbrl.zip" length="1701" type="application/zip" />
+      <description>424B2</description>
+      <pubDate>Wed, 23 Dec 2026 17:29:26 EST</pubDate>
+      <edgar:xbrlFiling xmlns:edgar="https://www.sec.gov/Archives/edgar">
+        <edgar:companyName>DEUTSCHE BANK AKTIENGESELLSCHAFT</edgar:companyName>
+        <edgar:formType>424B2</edgar:formType>
+        <edgar:filingDate>12/23/2026</edgar:filingDate>
+        <edgar:cikNumber>0001159508</edgar:cikNumber>
+        <edgar:accessionNumber>0000950103-26-019774</edgar:accessionNumber>
+        <edgar:fileNumber>333-278331</edgar:fileNumber>
+        <edgar:acceptanceDatetime>20261223172926</edgar:acceptanceDatetime>
+        <edgar:period>19691231</edgar:period>
+        <edgar:assistantDirector>Office of Finance</edgar:assistantDirector>
+        <edgar:assignedSic>6022</edgar:assignedSic>
+        <edgar:fiscalYearEnd>1231</edgar:fiscalYearEnd>
+        <edgar:xbrlFiles>
+          <edgar:xbrlFile edgar:sequence="1" edgar:file="dp259100_424b2-a56.htm" edgar:type="424B2" edgar:size="257191" edgar:description="FORM 424B2" edgar:url="https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/dp259100_424b2-a56.htm" />
+          <edgar:xbrlFile edgar:sequence="2" edgar:file="dp259100_exfilingfees.htm" edgar:type="EX-FILING FEES" edgar:size="4640" edgar:description="EX-FILING FEES" edgar:inlineXBRL="true" edgar:url="https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/dp259100_exfilingfees.htm" />
+          <edgar:xbrlFile edgar:sequence="3" edgar:file="image_002.jpg" edgar:type="GRAPHIC" edgar:size="47777" edgar:description="GRAPHIC" edgar:url="https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/image_002.jpg" />
+          <edgar:xbrlFile edgar:sequence="4" edgar:file="image_003.jpg" edgar:type="GRAPHIC" edgar:size="48895" edgar:description="GRAPHIC" edgar:url="https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/image_003.jpg" />
+          <edgar:xbrlFile edgar:sequence="5" edgar:file="image_004.jpg" edgar:type="GRAPHIC" edgar:size="43506" edgar:description="GRAPHIC" edgar:url="https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/image_004.jpg" />
+          <edgar:xbrlFile edgar:sequence="6" edgar:file="image_005.jpg" edgar:type="GRAPHIC" edgar:size="48560" edgar:description="GRAPHIC" edgar:url="https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/image_005.jpg" />
+          <edgar:xbrlFile edgar:sequence="7" edgar:file="image_007.jpg" edgar:type="GRAPHIC" edgar:size="821" edgar:description="GRAPHIC" edgar:url="https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/image_007.jpg" />
+          <edgar:xbrlFile edgar:sequence="8" edgar:file="image_008.jpg" edgar:type="GRAPHIC" edgar:size="28424" edgar:description="GRAPHIC" edgar:url="https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/image_008.jpg" />
+          <edgar:xbrlFile edgar:sequence="9" edgar:file="image_011.jpg" edgar:type="GRAPHIC" edgar:size="26191" edgar:description="GRAPHIC" edgar:url="https://www.sec.gov/Archives/edgar/data/1159508/000095010326019774/image_011.jpg" />
+        </edgar:xbrlFiles>
+      </edgar:xbrlFiling>
+    </item>
+  </channel>
+</rss>

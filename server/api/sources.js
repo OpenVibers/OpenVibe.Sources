@@ -23,6 +23,7 @@ const express = require('express');
 const { http } = require('openvibe-contracts');
 const { CAPS } = require('../auth');
 const { RegistryError } = require('../registry');
+const { SCHEDULED_MIN_SAMPLES } = require('../lag');
 const { ListError } = require('../sec-submissions');
 
 const STATES = ['ok', 'not_modified', 'http_error', 'timeout', 'robots_denied', 'parse_error', 'rate_limited', 'disabled'];
@@ -52,18 +53,21 @@ function sourcesRouter({ db, registry, ingest, auth, limits, terms = null, lag =
         }
         throw err;
     };
+    // A release clock's lag counts from its first release (server/lag.js).
+    const isClock = (row) => registry.fromRow(row).endpoints.some((e) => e && e.resolver === 'release-clock');
     const notFound = (res, req) => http.sendProblem(res, 404, 'sources.not_found', { detail: 'no such source', ctx: req.ov });
 
     router.get('/api/v1/sources', read, async (req, res) => {
         const rows = await registry.all();
         // Beside each source, not in it (sources.source@1 fixes a source's shape), like overdue: the job's last pass.
-        res.json({ sources: rows.map(registry.view), overdue: registry.overdueAll(rows), ...(lag ? { lag: lag.view(rows.map((r) => r.key)) } : {}) });
+        const clocks = new Set(rows.filter(isClock).map((r) => r.key));
+        res.json({ sources: rows.map(registry.view), overdue: registry.overdueAll(rows), ...(lag ? { lag: lag.view(rows.map((r) => r.key), clocks) } : {}) });
     });
 
     router.get('/api/v1/sources/:key', read, async (req, res) => {
         const row = await registry.get(req.params.key);
         if (!row) return notFound(res, req);
-        res.json({ source: registry.view(row), ...(lag ? { lag: lag.of(row.key) } : {}) });
+        res.json({ source: registry.view(row), ...(lag ? { lag: lag.of(row.key, isClock(row) ? SCHEDULED_MIN_SAMPLES : undefined) } : {}) });
     });
 
     router.get('/api/v1/sources/:key/runs', read, async (req, res) => {

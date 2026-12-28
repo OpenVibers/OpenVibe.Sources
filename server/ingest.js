@@ -35,6 +35,7 @@ const crypto = require('crypto');
 const { ids } = require('openvibe-contracts');
 const { ADAPTERS, RESOLVERS } = require('./adapters');
 const offDelta = require('./adapters/off-delta');
+const releaseClock = require('./adapters/release-clock');
 const githubAdapter = require('./adapters/github');
 const { createGithub } = require('./github');
 const { createSecSubmissions, PARSER_VERSION: SEC_SUBMISSIONS_PARSER } = require('./sec-submissions');
@@ -81,6 +82,7 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         dropValidators: db.prepare('UPDATE endpoint_state SET etag = NULL, last_modified = NULL WHERE source_key = ? AND url = ?'),
         markListed: db.prepare('UPDATE endpoint_state SET members_run_id = @run, members_complete = @complete WHERE source_key = @k AND url = @u'),
         lastOk: db.prepare(`SELECT id FROM fetch_runs WHERE source_key = ? AND endpoint_url = ? AND state = 'ok' ORDER BY rid DESC LIMIT 1`),
+        due: db.prepare('UPDATE sources SET next_due_at = ? WHERE key = ?'),
         finish: db.prepare(`UPDATE sources SET last_run_at = @at, last_state = @state, consecutive_failures = @failures,
             last_success_at = COALESCE(@success_at, last_success_at), next_due_at = @next_due, not_before = @not_before WHERE key = @key`),
     };
@@ -459,6 +461,73 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
     }
 
     /**
+     * A release-clock endpoint (server/adapters/release-clock.js): the resolver asks for pages, each one through robots,
+     * the host's limiter and a conditional GET, keeps its plan in source_state and names when it wants the next run. A
+     * run that asks nothing (another series is due) records nothing. A 403 or a 429 stops the round and holds the source
+     * back 10 minutes, twice that after a second refusal in a row, and so on (Retry-After, when longer, decides).
+     */
+    async function fetchClockEndpoint(source, endpoint, trigger, failures) {
+        const run = baseRun(source, endpoint.url, trigger, now());
+        const name = `clock:${endpoint.url}`;
+        let saved = null;
+        try { saved = JSON.parse((await st.stateGet.get(source.key, name))?.value || 'null'); } catch { saved = null; }
+        const hash = crypto.createHash('sha256');
+        const validators = [];
+        run.bytes = 0;
+        const getPage = async (url, { missingOk = false } = {}) => {
+            const host = new URL(url).host;
+            const verdict = await robots.check(url);
+            if (!verdict.allowed) throw Object.assign(new Error(verdict.reason || 'robots.txt disallows this URL'), { code: 'robots_denied' });
+            setCrawlDelay(host, verdict.crawlDelaySec);
+            const v = await st.endpoint.get(source.key, url) || {};
+            await space(host, source.min_interval_ms);
+            await st.requested.run(now(), source.key);
+            const r = await fetcher.fetchUrl(url, {
+                headers: { Accept: ADAPTERS.jsonld.accept }, etag: v.etag || null, lastModified: v.last_modified || null,
+                capBytes: endpoint.max_bytes || undefined, timeoutMs: endpoint.timeout_ms || undefined,
+                beforeHop: async (next) => {
+                    const h = await robots.check(next.toString());
+                    return h.allowed && next.host === host ? null : { refuse: h.reason || `a redirect away from ${host}` };
+                },
+            });
+            run.http_status = r.status;
+            if (r.status === 403 || r.status === 429) throw Object.assign(new Error(`HTTP ${r.status} for ${url}`), { code: 'refused', status: r.status, retryAfter: r.headers['retry-after'] });
+            if (r.status === 304 || (missingOk && (r.status === 404 || r.status === 410))) return { status: r.status };
+            if (r.status !== 200 && r.status !== 203) throw Object.assign(new Error(`HTTP ${r.status} for ${url}`), { code: 'http_error' });
+            run.bytes += r.bytes || 0;
+            hash.update(r.body || Buffer.alloc(0));
+            validators.push({ k: source.key, u: url, etag: r.headers.etag || null, lm: r.headers['last-modified'] || null, status: r.status, at: now() });
+            return { status: r.status, text: decodeBody(r.body, r.headers['content-type']) };
+        };
+        let parsed;
+        try {
+            parsed = await releaseClock.resolve({ endpoint, getPage, state: saved, now });
+        } catch (err) {
+            if (err.code === 'refused') {
+                const wait = Math.min(Math.max(retryAfterMs(err.retryAfter, now()) ?? 0, REFUSED_WAIT_MS * 2 ** Math.min(failures, 8)), 24 * 3600 * 1000);
+                Object.assign(run, { state: err.status === 429 ? 'rate_limited' : 'http_error', error_code: err.status === 429 ? 'upstream_429' : 'http_403',
+                    detail: `${err.message}: the round stops, next request in ${Math.round(wait / 1000)} s`, finished_at: now() });
+                return { run, failed: true, stop: true, notBefore: now() + wait };
+            }
+            const state = err.code === 'robots_denied' || err.code === 'hop_refused' ? 'robots_denied' : err.code === 'parse_error' ? 'parse_error' : err.code === 'timeout' ? 'timeout' : 'http_error';
+            Object.assign(run, { state, error_code: err.code || 'network', detail: String(err.message).slice(0, 500), finished_at: now() });
+            return { run, failed: true };
+        }
+        if (parsed.idle) return { idle: true, nextDueAt: parsed.nextDueAt };
+        Object.assign(run, { finished_at: now(), raw_body_hash: hash.digest('hex'), parser_version: releaseClock.PARSER_VERSION, detail: parsed.meta.refused ? parsed.meta.refused.slice(0, 500) : null });
+        await db.tx(async () => {
+            const counts = await items.ingest(source, parsed.items, {
+                runId: run.id, rawBodyHash: run.raw_body_hash, parserVersion: releaseClock.PARSER_VERSION, retrievedAt: run.finished_at,
+            });
+            Object.assign(run, { state: 'ok', items_seen: parsed.items.length, items_created: counts.created, items_updated: counts.updated, items_unchanged: counts.unchanged, items_skipped: counts.skipped });
+            await st.insertRun.run(run);
+            for (const v of validators) await st.saveValidators.run(v);
+            await st.stateSet.run({ k: source.key, n: name, v: JSON.stringify(parsed.state), at: run.finished_at });
+        });
+        return { run, failed: false, success: true, recorded: true, nextDueAt: parsed.nextDueAt };
+    }
+
+    /**
      * A GitHub source: one share of the search plan per run through server/github.js. The cursor is kept
      * in source_state, so a run with no token (10 searches a minute) never tries the whole plan at once.
      * Star counts go to github_stars in the same transaction as the items and the run row. The cursor also keeps, per query of
@@ -757,6 +826,7 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
         let anySuccess = false;
         let allAnswered = true;     // every endpoint ok or 304: what retirement needs to trust the feed
         let notBefore = 0;
+        let nextDue = null;         // a release clock names its next run itself
         let failures = row.consecutive_failures;
         const retires = Boolean(source.retire_after_sec) && source.type !== 'bulk';
         // Retirement was switched on after the stamps were sampled: held until every endpoint is parsed again in full, then
@@ -775,6 +845,8 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
                         : await fetchBulkEndpoint(source, endpoint, trigger)
                     : endpoint.resolver === 'github'
                         ? await fetchGithubEndpoint(source, endpoint, trigger)
+                    : endpoint.resolver === 'release-clock'
+                        ? await fetchClockEndpoint(source, endpoint, trigger, row.consecutive_failures)
                         : endpoint.resolver === 'sec-submissions'
                             ? await fetchSecSubmissionsEndpoint(source, endpoint, trigger, row.consecutive_failures)
                         : endpoint.resolver
@@ -787,6 +859,8 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
                 log.error(`[ingest] ${source.key}: ${err.stack || err}`);
                 out = { run: r, failed: true };
             }
+            if (out.nextDueAt != null) nextDue = Math.min(nextDue ?? Infinity, out.nextDueAt);
+            if (out.idle) continue;
             if (out.failed) { anyFailure = true; failures = row.consecutive_failures + 1; }
             if (out.success) anySuccess = true;
             else allAnswered = false;
@@ -796,7 +870,7 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
             if (out.notBefore) notBefore = Math.max(notBefore, out.notBefore);
             if (!out.recorded) await recordNoItems(source, out.run, { countsAsFailure: out.failed, failures });
             runs.push(out.run);
-            if (out.run.state === 'rate_limited') break;   // the site asked us to stop
+            if (out.run.state === 'rate_limited' || out.stop) break;   // the site asked us to stop
         }
 
         const at = now();
@@ -829,8 +903,8 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
                 log.error(`[ingest] ${source.key}: retiring unseen items failed: ${err.stack || err}`);
             }
         }
-        const lastState = runs.map(r => r.state).find(s => FAILURE_STATES.has(s)) || runs[runs.length - 1].state;
-        return { runs, anyFailure, anySuccess, notBefore, lastState, more: false };
+        const lastState = runs.map(r => r.state).find(s => FAILURE_STATES.has(s)) || (runs.length ? runs[runs.length - 1].state : row.last_state);
+        return { runs, anyFailure, anySuccess, notBefore, lastState, more: false, nextDue };
     }
 
     /** The site's frontier, up to pages_per_run pages; one sources.fetch.failed when the site fails, never one per page. */
@@ -874,17 +948,24 @@ function createIngest({ db, config, registry, items, robots, fetcher, spacer, em
                 return { runs, rateLimitedUntil: until };
             }
 
-            const { runs: done, anyFailure, anySuccess, notBefore, lastState, more } = source.type === 'crawl'
+            const { runs: done, anyFailure, anySuccess, notBefore, lastState, more, nextDue } = source.type === 'crawl'
                 ? await crawl(source, row, trigger)
                 : await fetchEndpoints(source, row, trigger, t);
             runs.push(...done);
+            // Every endpoint had nothing due (a release clock between its times): no request, only the next time moves.
+            if (!done.length && nextDue != null) {
+                await st.due.run(nextDue, key);
+                return { runs };
+            }
 
             const finishedAt = now();
             const newFailures = anyFailure ? row.consecutive_failures + 1 : 0;
             const poll = source.poll_interval_sec * 1000;
+            // A release clock retries a failure from its 20 s step, not from its daily schedule read.
+            const base = source.endpoints.some((e) => e.resolver === 'release-clock') ? releaseClock.STEP_MS : poll;
             const backoff = anyFailure
-                ? Math.min(poll * 2 ** Math.min(newFailures - 1, 10), Math.max(config.worker.maxBackoffMs, poll))
-                : more ? Math.min(poll, config.crawl.soonMs) : poll;
+                ? Math.min(base * 2 ** Math.min(newFailures - 1, 10), Math.max(config.worker.maxBackoffMs, base))
+                : nextDue != null ? Math.max(0, nextDue - finishedAt) : more ? Math.min(poll, config.crawl.soonMs) : poll;
             await st.finish.run({
                 key, at: finishedAt, state: lastState, failures: newFailures,
                 success_at: anySuccess ? finishedAt : null, next_due: finishedAt + backoff, not_before: notBefore,

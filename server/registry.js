@@ -12,6 +12,7 @@
  */
 const { checkApiMapping } = require('./adapters');
 const extract = require('./adapters/extract');
+const releaseClock = require('./adapters/release-clock');
 const { RETIRE_BASELINE } = require('./items');
 
 const TYPES = ['rss', 'atom', 'sitemap', 'jsonld', 'api', 'bulk', 'crawl', 'manual'];
@@ -113,7 +114,7 @@ function validateSource(input, { maxItemsCap = 12000 } = {}) {
                     // (only as their defaults) is what lets PATCH { enabled: true } validate a stored resolver.
                     if (!['url', 'format', 'resolver', 'item_kind', 'max_bytes', 'timeout_ms', 'items_shape', 'items_path', 'fields', 'extra'].includes(k)) throw new RegistryError(`endpoints[${i}].${k} is not a resolver field`);
                 }
-                if (!['hn-whoishiring', 'github', 'sec-submissions'].includes(e.resolver)) throw new RegistryError(`endpoints[${i}].resolver must be hn-whoishiring, github or sec-submissions`);
+                if (!['hn-whoishiring', 'github', 'release-clock', 'sec-submissions'].includes(e.resolver)) throw new RegistryError(`endpoints[${i}].resolver must be hn-whoishiring, github, release-clock or sec-submissions`);
                 if (e.format !== undefined && e.format !== 'json') throw new RegistryError(`endpoints[${i}].format must be json for a resolver`);
                 if (e.items_shape !== undefined && e.items_shape !== 'array') throw new RegistryError(`endpoints[${i}].items_shape must be array for a resolver`);
                 if (e.items_path !== undefined && e.items_path !== '') throw new RegistryError(`endpoints[${i}].items_path must be "" for a resolver`);
@@ -123,6 +124,9 @@ function validateSource(input, { maxItemsCap = 12000 } = {}) {
                 // API origin, not a fixed .json document. The host is pinned so the token can only go to GitHub.
                 if (e.resolver === 'github') {
                     if (new URL(out.url).origin !== 'https://api.github.com') throw new RegistryError(`endpoints[${i}].resolver github must be on https://api.github.com`);
+                } else if (e.resolver === 'release-clock') {
+                    // The endpoint is the agency's schedule page; the series and its release pages follow from its path.
+                    if (!releaseClock.seriesOf(out.url)) throw new RegistryError(`endpoints[${i}].resolver release-clock needs a schedule page it knows (${Object.keys(releaseClock.SERIES).join(', ')})`);
                 } else if (e.resolver === 'sec-submissions') {
                     // The directory of SEC's per-company submissions (server/sec-submissions.js asks CIK##########.json in it).
                     if (!/\/submissions\/$/.test(new URL(out.url).pathname)) throw new RegistryError(`endpoints[${i}].resolver sec-submissions needs the .../submissions/ directory`);

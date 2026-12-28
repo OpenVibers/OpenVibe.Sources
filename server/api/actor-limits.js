@@ -47,6 +47,9 @@ const BUDGETS = {
     'sources.merchant.read': { minute: 120, hour: 3000 },
     // Claiming a domain, checking the proof, withdrawing: a handful of decisions, not a polling loop.
     'sources.merchant.manage': { minute: 30, hour: 300 },
+    // Replacing a sec-submissions source's companies (sources.watchlist.write or manage): a service sends its whole
+    // list when it changes, not on every follow, so one every two seconds.
+    'sources.watchlist.write': { minute: 30, hour: 300 },
     // A manual fetch requests every endpoint of the source now (the per-host spacing still applies):
     // the scheduler already polls each source, so a person's "fetch now" is a rare nudge.
     'sources.source.fetch': { minute: 10, hour: 100 },

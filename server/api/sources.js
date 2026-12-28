@@ -18,6 +18,9 @@
  *     PATCH  /api/v1/sources/:key             change fields (enable/disable too)
  *     DELETE /api/v1/sources/:key             only while it has no items
  *     POST   /api/v1/sources/:key/fetch       run now (409 while a run is in flight); a crawl starts and answers 202
+ *   sources.source.manage, or sources.watchlist.write (a first-party service acting as itself, auth.js)
+ *     PUT    /api/v1/sources/:key/watchlist   replace a sec-submissions source's companies; with only
+ *                                             sources.watchlist.write any other key is 403, not 404
  */
 const express = require('express');
 const { http } = require('openvibe-contracts');
@@ -39,12 +42,13 @@ function runView(r) {
     };
 }
 
-function sourcesRouter({ db, registry, ingest, auth, limits, terms = null, lag = null }) {
+function sourcesRouter({ db, registry, ingest, auth, limits, terms = null, lag = null, log = console }) {
     const router = express.Router();
     // Each guard, then the principal's per-actor limit (api/actor-limits.js), before any work.
     const read = [auth.requireCap(CAPS.read), limits.reads('sources.read')];
     const manage = [auth.requireCap(CAPS.manage), limits.budget('sources.source.manage')];
     const fetchNow = [auth.requireCap(CAPS.manage), limits.budget('sources.source.fetch')];
+    const watchlistWrite = [auth.requireCap(CAPS.manage, { serviceOnly: CAPS.watchlist }), limits.budget('sources.watchlist.write')];
 
     const fail = (res, req, err) => {
         if (err instanceof RegistryError) {
@@ -151,11 +155,17 @@ function sourcesRouter({ db, registry, ingest, auth, limits, terms = null, lag =
         res.json({ watchlist: await ingest.secSubmissions.list(req.params.key) });
     });
 
-    // sources.source.manage: PUT { ciks: [...] }, at most 500, replaces the list (OpenVibe.Trade: watchlists and fresh signals).
-    router.put('/api/v1/sources/:key/watchlist', manage, async (req, res, next) => {
+    // PUT { ciks: [...] }, at most 500, replaces the list (OpenVibe.Trade: watchlists and fresh signals). A token that
+    // holds only sources.watchlist.write learns nothing about other keys: 403, as if the route were not there for it.
+    router.put('/api/v1/sources/:key/watchlist', watchlistWrite, async (req, res, next) => {
         try {
-            if (!(await watched(req.params.key))) return notFound(res, req);
-            res.json({ watchlist: await ingest.secSubmissions.putList(req.params.key, req.body, req.principal.sub) });
+            if (!(await watched(req.params.key))) {
+                if (req.principal.via) return http.sendProblem(res, 403, 'capability.denied', { detail: `${CAPS.watchlist} covers only a sec-submissions source's list`, ctx: req.ov });
+                return notFound(res, req);
+            }
+            const out = await ingest.secSubmissions.putList(req.params.key, req.body, req.principal.sub);
+            log.log(`[sources] watchlist ${req.params.key}: ${out.ciks.length} companies set by ${req.principal.sub} (${req.principal.via || CAPS.manage})`);
+            res.json({ watchlist: out });
         } catch (err) {
             if (err instanceof ListError) return http.sendProblem(res, 422, 'sources.bad_watchlist', { detail: err.message, ctx: req.ov });
             next(err);

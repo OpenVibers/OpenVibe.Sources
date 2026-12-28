@@ -867,6 +867,32 @@
       "default_indexability": "noindex"
     },
     {
+      "key": "sec-submissions",
+      "name": "SEC EDGAR: filings of watched companies",
+      "type": "api",
+      "category": "trade",
+      "homepage_url": "https://www.sec.gov/search-filings/edgar-application-programming-interfaces",
+      "endpoints": [
+        {
+          "url": "https://data.sec.gov/submissions/",
+          "resolver": "sec-submissions",
+          "item_kind": "article",
+          "max_bytes": 8388608
+        }
+      ],
+      "robots_note": "robots.txt checked 2026-12-28: https://data.sec.gov/robots.txt answers 404, so no rule applies; SEC names data.sec.gov/submissions/CIK##########.json as its address for programs.",
+      "terms_note": "Verified 2026-12-28: SEC's EDGAR API page (https://www.sec.gov/search-filings/edgar-application-programming-interfaces) offers the submissions JSON for programs, updated in real time as filings are disseminated. Fair-access policy: at most 10 requests a second per requester; every SEC request of this service shares one limit of 4 a second (SOURCES_SEC_MAX_PER_SEC), and a 403 or 429 stops the round. One request per watched company per round (at most 500 companies, the list in GET /api/v1/sources/sec-submissions/watchlist). Each new filing becomes the item the XBRL feed makes for it, with SEC's acceptance time (UTC). Informational context only - no advice, no execution.",
+      "license_note": "US government work: public domain (17 U.S.C. 105). Cite 'U.S. Securities and Exchange Commission'.",
+      "min_interval_ms": 30000,
+      "poll_interval_sec": 75,
+      "stale_after_sec": 900,
+      "max_items": 200,
+      "enabled": false,
+      "review_required": true,
+      "sensitivity": "financial",
+      "default_indexability": "noindex"
+    },
+    {
       "key": "govuk-news",
       "name": "GOV.UK news and announcements",
       "type": "atom",

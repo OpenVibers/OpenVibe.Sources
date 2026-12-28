@@ -113,7 +113,7 @@ function validateSource(input, { maxItemsCap = 12000 } = {}) {
                     // (only as their defaults) is what lets PATCH { enabled: true } validate a stored resolver.
                     if (!['url', 'format', 'resolver', 'item_kind', 'max_bytes', 'timeout_ms', 'items_shape', 'items_path', 'fields', 'extra'].includes(k)) throw new RegistryError(`endpoints[${i}].${k} is not a resolver field`);
                 }
-                if (!['hn-whoishiring', 'github'].includes(e.resolver)) throw new RegistryError(`endpoints[${i}].resolver must be hn-whoishiring or github`);
+                if (!['hn-whoishiring', 'github', 'sec-submissions'].includes(e.resolver)) throw new RegistryError(`endpoints[${i}].resolver must be hn-whoishiring, github or sec-submissions`);
                 if (e.format !== undefined && e.format !== 'json') throw new RegistryError(`endpoints[${i}].format must be json for a resolver`);
                 if (e.items_shape !== undefined && e.items_shape !== 'array') throw new RegistryError(`endpoints[${i}].items_shape must be array for a resolver`);
                 if (e.items_path !== undefined && e.items_path !== '') throw new RegistryError(`endpoints[${i}].items_path must be "" for a resolver`);
@@ -123,6 +123,9 @@ function validateSource(input, { maxItemsCap = 12000 } = {}) {
                 // API origin, not a fixed .json document. The host is pinned so the token can only go to GitHub.
                 if (e.resolver === 'github') {
                     if (new URL(out.url).origin !== 'https://api.github.com') throw new RegistryError(`endpoints[${i}].resolver github must be on https://api.github.com`);
+                } else if (e.resolver === 'sec-submissions') {
+                    // The directory of SEC's per-company submissions (server/sec-submissions.js asks CIK##########.json in it).
+                    if (!/\/submissions\/$/.test(new URL(out.url).pathname)) throw new RegistryError(`endpoints[${i}].resolver sec-submissions needs the .../submissions/ directory`);
                 } else if (!/\.json(\?|$)/.test(out.url)) throw new RegistryError(`endpoints[${i}].resolver needs a .json endpoint`);
                 if (e.item_kind !== undefined && !/^[a-z][a-z0-9_]{1,39}$/.test(e.item_kind)) throw new RegistryError(`endpoints[${i}].item_kind is malformed`);
                 if (e.max_bytes !== undefined && (!Number.isInteger(e.max_bytes) || e.max_bytes < 1024 || e.max_bytes > 32 * 1024 * 1024)) throw new RegistryError(`endpoints[${i}].max_bytes must be an integer from 1024 to 33554432`);

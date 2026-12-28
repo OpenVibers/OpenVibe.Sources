@@ -7,6 +7,8 @@
  *                                             `lag`: per source, the 7-day median and 90th percentile of first seen minus
  *                                             published, in seconds (server/lag.js; null with too few timed items)
  *     GET  /api/v1/sources/:key               the source, and its `lag`
+ *     GET  /api/v1/sources/:key/watchlist     a sec-submissions source's companies (server/sec-submissions.js): the list a
+ *                                             service sent, else the seed, with its origin and date
  *     GET  /api/v1/sources/:key/runs?before=&limit=   fetch runs, newest first
  *     GET  /api/v1/sources/:key/crawl         a crawl source's frontier: pages by state, due, the latest fetches
  *     GET  /api/v1/runs?state=&source=&after=&limit=  fetch runs across sources, oldest first
@@ -21,6 +23,7 @@ const express = require('express');
 const { http } = require('openvibe-contracts');
 const { CAPS } = require('../auth');
 const { RegistryError } = require('../registry');
+const { ListError } = require('../sec-submissions');
 
 const STATES = ['ok', 'not_modified', 'http_error', 'timeout', 'robots_denied', 'parse_error', 'rate_limited', 'disabled'];
 
@@ -131,6 +134,28 @@ function sourcesRouter({ db, registry, ingest, auth, limits, terms = null, lag =
             if (!ok) return notFound(res, req);
             res.status(204).end();
         } catch (err) { fail(res, req, err); }
+    });
+
+    // A source whose endpoint reads SEC submissions has a list of companies; any other source has none (404).
+    const watched = async (key) => {
+        const row = await registry.get(key);
+        return row && registry.fromRow(row).endpoints.some((e) => e.resolver === 'sec-submissions') ? row : null;
+    };
+
+    router.get('/api/v1/sources/:key/watchlist', read, async (req, res) => {
+        if (!(await watched(req.params.key))) return notFound(res, req);
+        res.json({ watchlist: await ingest.secSubmissions.list(req.params.key) });
+    });
+
+    // sources.source.manage: PUT { ciks: [...] }, at most 500, replaces the list (OpenVibe.Trade: watchlists and fresh signals).
+    router.put('/api/v1/sources/:key/watchlist', manage, async (req, res, next) => {
+        try {
+            if (!(await watched(req.params.key))) return notFound(res, req);
+            res.json({ watchlist: await ingest.secSubmissions.putList(req.params.key, req.body, req.principal.sub) });
+        } catch (err) {
+            if (err instanceof ListError) return http.sendProblem(res, 422, 'sources.bad_watchlist', { detail: err.message, ctx: req.ov });
+            next(err);
+        }
     });
 
     router.post('/api/v1/sources/:key/fetch', fetchNow, async (req, res, next) => {

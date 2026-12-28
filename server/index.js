@@ -56,7 +56,7 @@ async function start({ config, db: givenDb = null, now = () => Date.now(), fetch
     const items = createItems({ db, emitEvent, now });
     const guard = createGuard({ allowPrivateHosts: config.fetch.allowPrivateHosts, allowedPorts: config.fetch.allowedPorts, ...(lookupImpl ? { lookupImpl } : {}) });
     const fetcher = createFetcher({ guard, userAgent: config.fetch.userAgent, timeoutMs: config.fetch.timeoutMs, maxBytes: config.fetch.maxBytes, maxRedirects: config.fetch.maxRedirects });
-    const spacer = createSpacer({ hostMinIntervalMs: config.fetch.hostMinIntervalMs });
+    const spacer = createSpacer({ hostMinIntervalMs: config.fetch.hostMinIntervalMs, shared: { 'sec.gov': Math.ceil(1000 / config.fetch.secPerSecond) } });
     const robots = createRobots({
         db, fetcher, agent: config.fetch.robotsAgent, ttlMs: config.fetch.robotsTtlMs, maxBytes: config.fetch.robotsMaxBytes, now,
         beforeRequest: (host) => spacer.space(host, 0),

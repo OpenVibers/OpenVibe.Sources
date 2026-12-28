@@ -66,7 +66,30 @@ function toText(value, max = 1000) {
     return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
 }
 
-/** RFC 822 / RFC 3339 / ISO dates → ISO string; anything unparseable → null (never "now"). */
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MON = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?';
+
+/**
+ * Does the day a date states exist in its month? Date.parse rolls a day past the month's end into the next month
+ * ("2026-02-31" and "Tue, 31 Feb 2026" are both 3 March); this refuses them. The year, month and day are read from the
+ * text as written (ISO/RFC 3339, RFC 822, "February 31, 2026", Y/M/D and M/D/Y); text naming no day passes unchanged.
+ */
+function calendarDayExists(s) {
+    const t = String(s);
+    let m; let y; let mo; let d;
+    if ((m = /^\s*([+-]?\d{4,6})-(\d{2})-(\d{2})(?![\d])/.exec(t))) [y, mo, d] = [m[1], m[2], m[3]];
+    else if ((m = /^\s*(\d{4})\/(\d{1,2})\/(\d{1,2})(?!\d)/.exec(t))) [y, mo, d] = [m[1], m[2], m[3]];
+    else if ((m = /^\s*(\d{1,2})\/(\d{1,2})\/(\d{4})(?!\d)/.exec(t))) [mo, d, y] = [m[1], m[2], m[3]];
+    else if ((m = new RegExp(`(?:^|[^a-z\\d])(\\d{1,2})[\\s-]+${MON}[\\s-]+(\\d{4})(?!\\d)`, 'i').exec(t))) [d, mo, y] = [m[1], MONTHS.indexOf(m[2].toLowerCase()) + 1, m[3]];
+    else if ((m = new RegExp(`(?:^|[^a-z])${MON}\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})(?!\\d)`, 'i').exec(t))) [mo, d, y] = [MONTHS.indexOf(m[1].toLowerCase()) + 1, m[2], m[3]];
+    else return true;
+    [y, mo, d] = [Number(y), Number(mo), Number(d)];
+    if (mo < 1 || mo > 12 || d < 1) return false;
+    const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+    return d <= (mo === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(mo) ? 30 : 31);
+}
+
+/** RFC 822 / RFC 3339 / ISO dates → ISO string; anything unparseable or naming a day its month lacks → null (never "now"). */
 function toIsoDate(value) {
     if (value == null) return null;
     const s = decodeEntities(String(typeof value === 'object' ? value['#text'] ?? '' : value)).trim();
@@ -74,7 +97,7 @@ function toIsoDate(value) {
     // Refuse bare numbers: ambiguous epoch units are guesses.
     if (/^\d+$/.test(s)) return null;
     const t = Date.parse(s);
-    if (!Number.isFinite(t)) return null;
+    if (!Number.isFinite(t) || !calendarDayExists(s)) return null;
     const year = new Date(t).getUTCFullYear();
     if (year < 1990 || year > 2200) return null;
     return new Date(t).toISOString();
@@ -163,6 +186,6 @@ function pick(node, ...keys) {
 }
 
 module.exports = {
-    ParseError, sha256, canonicalJson, decodeBody, toText, toIsoDate, epochSecondsToIso, canonicalUrl, toId,
+    ParseError, sha256, canonicalJson, decodeBody, toText, toIsoDate, calendarDayExists, epochSecondsToIso, canonicalUrl, toId,
     asArray, parseXml, pick, decodeEntities,
 };

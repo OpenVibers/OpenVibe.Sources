@@ -94,6 +94,63 @@ t('new against the mark: a filing accepted in the same second is still new; one 
     assert.strictEqual(filingItems(apple, null).items.length, 0, 'a first answer makes nothing');
 });
 
+t('an acceptanceDateTime that names no real moment is left out and moves no mark; 28 February is kept to the second', () => {
+    const apple = record(APPLE);
+    const a = apple.filings.recent;
+    const mark = [Date.parse('2024-01-01T00:00:00.000Z'), []];   // all three filings, and each February one below, are newer
+    const dated = (when) => { const doc = record(APPLE); doc.filings.recent.acceptanceDateTime[0] = when; return filingItems(doc, mark); };
+    // Date.parse makes 3 March of 31 February; SEC never accepted a filing then.
+    for (const bad of ['2026-02-31T21:30:23.000Z', '2026-02-29T21:30:23.000Z', '2026-04-31T21:30:23.000Z', '2026-02-28T24:00:00.000Z',
+        '2026-02-28T21:60:23.000Z', '2026-13-01T21:30:23.000Z', '2026-02-28', 'Sat, 28 Feb 2026 21:30:23 GMT', '', null, 1772314223000]) {
+        const out = dated(bad);
+        assert.deepStrictEqual(out.items.map((i) => i.fields.accession), a.accessionNumber.slice(1), `${JSON.stringify(bad)} is not a filing time`);
+        assert.deepStrictEqual(out.mark, [Date.parse(a.acceptanceDateTime[1]), [a.accessionNumber[1]]], `${JSON.stringify(bad)} moves no mark`);
+        assert.strictEqual(out.rejected, 1, `${JSON.stringify(bad)} is counted, not taken as nothing new`);
+    }
+    for (const [good, iso] of [['2026-02-28T21:30:23.000Z', '2026-02-28T21:30:23.000Z'], ['2024-02-29T21:30:23.000Z', '2024-02-29T21:30:23.000Z'],
+        ['2026-02-28T23:59:59Z', '2026-02-28T23:59:59.000Z']]) {
+        const out = dated(good);
+        assert.deepStrictEqual(out.items.map((i) => [i.fields.accession, i.published_at]), [[a.accessionNumber[0], iso], [a.accessionNumber[1], a.acceptanceDateTime[1]], [a.accessionNumber[2], a.acceptanceDateTime[2]]], good);
+        assert.deepStrictEqual(out.mark, [Date.parse(a.acceptanceDateTime[1]), [a.accessionNumber[1]]]);
+        assert.strictEqual(out.rejected, 0);
+    }
+    // Its filingDate is the same kind of day: one that does not exist is null, never a rolled-over or raw string.
+    const doc = record(APPLE);
+    doc.filings.recent.filingDate[0] = '2026-02-31';
+    doc.filings.recent.filingDate[1] = '2026-02-28';
+    doc.filings.recent.filingDate[2] = '2026-1-22';
+    assert.deepStrictEqual(filingItems(doc, mark).items.map((i) => i.fields.filing_date), [null, '2026-02-28', null]);
+});
+
+t('a round counts and logs a filing left out for its acceptance time, and makes no item of it', async () => {
+    const testdb = await require('./db').testDb();
+    try {
+        const now = () => Date.parse('2026-12-28T15:00:00Z');
+        const doc = record(APPLE);
+        const answer = () => ({ status: 200, headers: { 'content-type': 'application/json' }, bytes: 10, body: Buffer.from(JSON.stringify(doc)) });
+        const warned = [];
+        const sec = createSecSubmissions({ db: testdb.db, items: createItems({ db: testdb.db, emitEvent: async () => {}, now }), fetcher: { fetchUrl: async () => answer() },
+            robots: { check: async () => ({ allowed: true }) }, spacer: { space: async () => {} }, now, log: { warn: (m) => warned.push(m) } });
+        await sec.putList('sec-submissions', { ciks: [APPLE] });
+        const go = () => sec.round({ key: 'sec-submissions', category: seed.category }, { url: 'https://data.sec.gov/submissions/' }, { runId: 'frn_test' });
+        const r = doc.filings.recent;
+        const keep = Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.slice()]));
+        for (const k of Object.keys(r)) r[k] = r[k].slice(1);       // the first answer marks 2026-10-29
+        assert.strictEqual((await go()).counts.skipped, 0);
+        for (const k of Object.keys(r)) r[k] = keep[k];
+        r.acceptanceDateTime[0] = '2026-02-31T21:30:23.000Z';        // newer than nothing: Date.parse would say 3 March
+        r.acceptanceDateTime[1] = '2026-12-01T10:00:00.000Z';        // a real new one beside it
+        const out = await go();
+        assert.strictEqual(out.state, 'ok');
+        assert.deepStrictEqual([out.counts.seen, out.counts.created, out.counts.skipped], [1, 1, 1]);
+        assert.deepStrictEqual(warned, [`[sec-submissions] ${APPLE}: 1 filing(s) without a valid accession or acceptance time left out`]);
+        const rows = await testdb.db.prepare(`SELECT published_at FROM items WHERE source_key = 'sec-submissions'`).all();
+        assert.deepStrictEqual(rows.map((x) => x.published_at), ['2026-12-01T10:00:00.000Z'], 'no item dated 3 March');
+    } finally {
+        await testdb.close();
+    }
+});
+
 let svc;
 let web;
 const answers = { [APPLE]: before(record(APPLE)), [CITI]: before(record(CITI)), [OTHER]: null };

@@ -17,11 +17,12 @@
  *   of the filings it had then (source_state `seen_through`: per CIK, that time and those accessions); a company's first
  *   answer only sets that mark. Its item is the one the XBRL feed makes for it (the same identity, so a
  *   filing is one item, server/items.js SAME_IDENTITY), with the CIK, accession, form and an 8-K's item numbers. It is
- *   published at SEC's acceptanceDateTime, which is UTC: Apple's 8-K 0000320193-26-000024 says 2026-11-02T21:30:23.000Z
+ *   published at SEC's acceptanceDateTime, which is UTC (a filing whose acceptanceDateTime is not a moment that exists,
+ *   such as 31 February, is left out and does not move the mark): Apple's 8-K 0000320193-26-000024 says 2026-11-02T21:30:23.000Z
  *   here and "Accepted 2026-11-02 16:30:23" (New York) on its filing page. A company's new filings are committed as soon
  *   as its answer is read, not at the end of the round.
  */
-const { decodeBody, sha256, toText } = require('./adapters/util');
+const { calendarDayExists, decodeBody, sha256, toText } = require('./adapters/util');
 const SEED = require('../seeds/sec-watch.json');
 
 const PARSER_VERSION = 'sec-submissions@1';
@@ -38,6 +39,20 @@ const cik10 = (v) => {
     return /^\d{1,10}$/.test(s) && Number(s) > 0 ? s.padStart(10, '0') : null;
 };
 
+/**
+ * SEC's acceptanceDateTime ("2026-11-02T21:30:23.000Z") → ms, or NaN. Only that form, with a day its month has and a time
+ * of day that exists: Date.parse alone makes 3 March of "2026-02-31T…" and the next midnight of "T24:00:00".
+ */
+function acceptedMs(v) {
+    const s = typeof v === 'string' ? v : '';
+    const m = /^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.exec(s);
+    if (!m || Number(m[1]) > 23 || Number(m[2]) > 59 || Number(m[3]) > 59 || !calendarDayExists(s)) return NaN;
+    return Date.parse(s);
+}
+
+/** SEC's filingDate ("2026-11-02") as given, or null when it is not a day that exists. */
+const filingDate = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && calendarDayExists(v) ? v : null);
+
 /** A service's list, { ciks: [...] } → the CIKs as 10 digits, once each. Throws ListError. */
 function parseList(body) {
     if (!body || !Array.isArray(body.ciks)) throw new ListError('ciks must be an array of CIKs');
@@ -53,7 +68,8 @@ function parseList(body) {
 
 /**
  * One submissions record and the company's mark ([acceptance ms, [accessions at that ms]], or null before its first answer)
- * → { items, mark }: the filings past the mark as items (none without a mark), and the new mark.
+ * → { items, mark, rejected }: the filings past the mark as items (none without a mark), the new mark, and the rows left
+ * out because their accession or acceptance time is not one (counted, never taken as "nothing new").
  */
 function filingItems(doc, was) {
     const r = doc && doc.filings && doc.filings.recent;
@@ -62,12 +78,13 @@ function filingItems(doc, was) {
     const at = (k, i) => (Array.isArray(r[k]) ? r[k][i] : undefined);
     const name = toText(doc.name, 300) || 'CIK';
     const items = [];
+    let rejected = 0;
     const [since, had] = Array.isArray(was) ? [was[0], new Set(was[1])] : [null, new Set()];
     let mark = was;
     for (let i = 0; i < r.accessionNumber.length; i++) {
         const acc = String(r.accessionNumber[i] || '');
-        const accepted = Date.parse(at('acceptanceDateTime', i));
-        if (!/^\d{10}-\d{2}-\d{6}$/.test(acc) || !Number.isFinite(accepted)) continue;
+        const accepted = acceptedMs(at('acceptanceDateTime', i));
+        if (!/^\d{10}-\d{2}-\d{6}$/.test(acc) || !Number.isFinite(accepted)) { rejected++; continue; }
         if (!mark || accepted > mark[0]) mark = [accepted, [acc]];
         else if (accepted === mark[0] && !mark[1].includes(acc)) mark = [accepted, [...mark[1], acc]];
         if (since == null || accepted < since || (accepted === since && had.has(acc))) continue;
@@ -87,11 +104,11 @@ function filingItems(doc, was) {
             updated_at: null,
             fields: {
                 categories: [], enclosure: zip ? { url: zip, type: 'application/zip', length: null } : null, comments_url: null,
-                cik, accession: acc, form_type: form, filing_date: toText(at('filingDate', i), 10), ...(numbers ? { items: numbers } : {}),
+                cik, accession: acc, form_type: form, filing_date: filingDate(at('filingDate', i)), ...(numbers ? { items: numbers } : {}),
             },
         });
     }
-    return { items, mark };
+    return { items, mark, rejected };
 }
 
 function retryAfterMs(value, t) {
@@ -172,6 +189,10 @@ function createSecSubmissions({ db, items, fetcher, robots, spacer, now = () => 
                 out.errors++;
                 log.warn(`[sec-submissions] ${cik}: ${err.message}`);
                 continue;
+            }
+            if (made.rejected) {
+                counts.skipped += made.rejected;
+                log.warn(`[sec-submissions] ${cik}: ${made.rejected} filing(s) without a valid accession or acceptance time left out`);
             }
             if (made.items.length) {
                 const hash = sha256(res.body);

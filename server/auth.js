@@ -22,6 +22,9 @@ const CAPS = Object.freeze({
     read: 'sources.source.read',
     items: 'sources.item.read',
     manage: 'sources.source.manage',
+    // Only PUT /api/v1/sources/:key/watchlist on a sec-submissions source, and only from a first-party service
+    // acting as itself (openvibe-contracts 0.518.0): OpenVibe.Trade sends its people's companies without manage.
+    watchlist: 'sources.watchlist.write',
 });
 
 function checkCapability(claims, capabilityId) {
@@ -66,8 +69,12 @@ function createAuth({ config, log = console, jwks = null }) {
         }
     }
 
-    /** Express guard: one capability. Sets req.principal = { sub, cap, jti }. */
-    function requireCap(id) {
+    /**
+     * Express guard: one capability. Sets req.principal = { sub, cap, jti }. `serviceOnly`: a second capability the
+     * route also accepts, but only from a first-party service (actor_type service, svc:…) that acts for nobody (no
+     * X-OV-Subject); an app, module, link or agent holding it is refused, and req.principal.via names it.
+     */
+    function requireCap(id, { serviceOnly = null } = {}) {
         return async function capGuard(req, res, next) {
             const ctx = req.ov;
             const h = String(req.headers.authorization || '');
@@ -80,8 +87,18 @@ function createAuth({ config, log = console, jwks = null }) {
             if (!r.ok) return http.sendProblem(res, r.code === 'token.unavailable' ? 503 : 401, r.code, { detail: r.reason, ctx });
             const claims = r.claims;
             const c = checkCapability(claims, id);
-            if (!c.allowed) return http.sendProblem(res, 403, c.code, { detail: c.reason, ctx });
-            req.principal = { sub: claims.sub, cap: claims.cap, jti: claims.jti };
+            if (c.allowed) {
+                req.principal = { sub: claims.sub, cap: claims.cap, jti: claims.jti };
+                return next();
+            }
+            if (!serviceOnly || !checkCapability(claims, serviceOnly).allowed) return http.sendProblem(res, 403, c.code, { detail: c.reason, ctx });
+            if (claims.actor_type !== 'service' || !/^svc:/.test(String(claims.sub))) {
+                return http.sendProblem(res, 403, 'capability.service_only', { detail: `${serviceOnly} is for first-party services only`, ctx });
+            }
+            if (req.headers['x-ov-subject']) {
+                return http.sendProblem(res, 403, 'capability.service_only', { detail: `${serviceOnly} cannot act for a person`, ctx });
+            }
+            req.principal = { sub: claims.sub, cap: claims.cap, jti: claims.jti, via: serviceOnly };
             return next();
         };
     }

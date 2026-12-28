@@ -121,7 +121,7 @@ function createApp({ config, db, registry, items, ingest, scheduler, auth, outbo
     // Per-actor limits (api/actor-limits.js), counted by the principal once a route's capability guard
     // passed. limitsNow: the limiter's clock (tests; default the wall clock, not the ingest clock).
     const limits = createActorLimits({ config, now: limitsNow || (() => Date.now()), registry: metrics.registry, log });
-    app.use(sourcesRouter({ db, registry, ingest, auth, limits, terms, lag }));
+    app.use(sourcesRouter({ db, registry, ingest, auth, limits, terms, lag, log }));
     app.use(itemsRouter({ db, registry, items, auth, outbox, now, limits }));
     app.use(createCodeRouter({ db, registry, auth, limits, github: ingest.github }));
 

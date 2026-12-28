@@ -1,0 +1,21 @@
+{
+  "id": "sources.watchlist.write",
+  "version": "1.0",
+  "owner": "sources",
+  "status": "active",
+  "visibility": "internal",
+  "description": "Replace the list of companies a Sources source watches closely on SEC (today only sec-submissions): PUT /api/v1/sources/:key/watchlist { ciks }, at most 500 CIKs, answered with the list now in force (422 sources.bad_watchlist, 404 for a source without a list). This one address and nothing else: it cannot create, change, enable, fetch, delete or remove a source or an item (sources.source.manage) and it does not read (sources.source.read shows the list on GET). For services only, so OpenVibe.Trade can send the companies its people follow without holding sources.source.manage; never granted to a person, an app or a key. Sources records the sending service as set_by.",
+  "permissions": [
+    "sources:watchlist:write"
+  ],
+  "resourceConstraints": [
+    "none"
+  ],
+  "quotaClass": "sources-admin",
+  "events": [],
+  "implementedBy": [
+    "PUT /api/v1/sources/:key/watchlist"
+  ],
+  "inputSchema": "sources.watchlist-write-request@1",
+  "outputSchema": "sources.watchlist-write-result@1"
+}

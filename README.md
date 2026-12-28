@@ -339,6 +339,7 @@ service calls them with its service token and `X-OV-Subject: usr_…`.
 | `sources.source.read` | `GET /api/v1/sources`, `/api/v1/sources/:key`, `/api/v1/sources/:key/runs?before=`, `/api/v1/sources/:key/watchlist`, `/api/v1/runs?state=failed&after=`, `/api/v1/health`; `GET /api/v1/merchant/sources[/:id]` |
 | `sources.item.read` | `GET /api/v1/items?source=&category=&after=<change_seq>&include_removed=1`, `GET /api/v1/items/:id?revisions=1`; `GET /api/v1/code/repos?list=trending\|week\|month\|hot\|new\|top&lang=&topic=&limit=`, `GET /api/v1/code/search?q=&lang=&sort=stars\|updated\|best&page=` |
 | `sources.source.manage` | `POST /api/v1/sources`, `PATCH`/`DELETE /api/v1/sources/:key`, `POST /api/v1/sources/:key/fetch`, `POST /api/v1/sources/:key/items` (manual), `PUT /api/v1/sources/:key/watchlist` `{ciks}` (sec-submissions, at most 500, replaces the list), `DELETE /api/v1/items/:id` `{reason}`; `POST /api/v1/merchant/sources`, `/:id/verify`, `/:id/withdraw` |
+| `sources.watchlist.write` | `PUT /api/v1/sources/:key/watchlist` `{ciks}` and nothing else, only on a sec-submissions source (any other key is `403`), only from a first-party service (`svc:…`) acting as itself: an app, module, link, agent, a person, or a service sending `X-OV-Subject` gets `403 capability.service_only` (a person's session `401`). The log line names the service: `[sources] watchlist <key>: <n> companies set by svc:… (<capability>)` |
 
 `GET /api/v1/items` pages in change order (creations, revisions and — with `include_removed=1` —
 removals); resume from `next_after`. Every page carries the status and staleness of the sources
@@ -358,6 +359,7 @@ problem+json `rate_limited` with `Retry-After`, one `[limits]` log line and
 | Reads (`sources.source.read`, `sources.item.read`) by an app or module (`app:…`, `mod:…`) | `SOURCES_LIMITS_MINUTE` / `SOURCES_LIMITS_HOUR` (120 / 3000) |
 | `POST`, `PATCH`, `DELETE /api/v1/sources[/:key]` | 30 / 300 |
 | `POST /api/v1/sources/:key/fetch` | 10 / 100 |
+| `PUT /api/v1/sources/:key/watchlist` (`sources.watchlist.write` or `sources.source.manage`) | 30 / 300 |
 | `POST /api/v1/sources/:key/items` (manual) | 60 / 1200 |
 | `GET /api/v1/merchant/sources[/:id]` (a merchant or a service acting for one) | 120 / 3000 |
 | `POST /api/v1/merchant/sources`, `/:id/verify`, `/:id/withdraw` | 30 / 300 |
@@ -532,7 +534,7 @@ publishes another's output.
 ## Capabilities
 
 Implemented here (the service manifest's `capabilities`; routes in [API](#api-service-tokens-one-capability-per-route)):
-`sources.source.read`, `sources.item.read` and `sources.source.manage`, each checked by
+`sources.source.read`, `sources.item.read`, `sources.source.manage` and `sources.watchlist.write`, each checked by
 [server/auth.js](server/auth.js) with the contracts grant rule for audience `openvibe.sources`.
 
 Called elsewhere, as the service principal `sources` (client credentials from OpenVibe.Network):
@@ -659,7 +661,7 @@ in [OpenVibers/OpenVibe.Sites](https://github.com/OpenVibers/OpenVibe.Sites); th
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.517.0
+- openvibe-contracts: v0.518.0
 - openvibe-sdk: v0.262.0
 - openvibe-shared: v4.561.0
 <!-- versions:end -->
